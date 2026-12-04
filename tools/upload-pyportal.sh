@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FQBN="adafruit:samd:adafruit_pyportal_m4"
+FQBN="adafruit:samd:adafruit_pyportal_m4:usbstack=tinyusb"
 
 export ARDUINO_DIRECTORIES_DATA="${ARDUINO_DIRECTORIES_DATA:-$ROOT/build/arduino-data}"
 export ARDUINO_DIRECTORIES_DOWNLOADS="${ARDUINO_DIRECTORIES_DOWNLOADS:-$ROOT/build/arduino-downloads}"

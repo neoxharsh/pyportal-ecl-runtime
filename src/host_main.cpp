@@ -3,6 +3,8 @@
 #include <iostream>
 #include <iterator>
 #include <chrono>
+#include <iomanip>
+#include <limits>
 int main(int argc,char**argv){
  if(argc!=2){std::cerr<<"usage: ecl-run app.ecb\n";return 2;}
  std::ifstream f(argv[1],std::ios::binary); if(!f){std::cerr<<"cannot open bytecode\n";return 2;}
@@ -13,9 +15,11 @@ int main(int argc,char**argv){
  h.gpioRead=[](int p){std::cout<<"gpio_read("<<p<<") -> 0 [simulated]\n";return 0;};
  h.waitMs=[](uint32_t ms){std::cout<<"wait("<<ms<<" ms) [simulated]\n";};
  h.print=[](int32_t v){std::cout<<v<<'\n';};
+ h.printFloat=[](float v){std::cout<<std::fixed<<std::setprecision(4)<<v<<std::defaultfloat<<'\n';};
  h.screenClear=[](int32_t color){std::cout<<"screen_clear("<<color<<") [simulated]\n";};
  h.screenText=[](int x,int y,const char* text){std::cout<<"screen_text("<<x<<","<<y<<",\""<<text<<"\") [simulated]\n";};
  h.screenNumber=[](int x,int y,int32_t n){std::cout<<"screen_number("<<x<<","<<y<<","<<n<<") [simulated]\n";};
+ h.screenFloat=[](int x,int y,float n,int d){std::cout<<"screen_float("<<x<<","<<y<<","<<n<<","<<d<<") [simulated]\n";};
  h.screenRect=[](int x,int y,int w,int h,int32_t c){std::cout<<"screen_rect("<<x<<","<<y<<","<<w<<","<<h<<","<<c<<") [simulated]\n";};
  h.screenCircle=[](int x,int y,int r,int32_t c){std::cout<<"screen_circle("<<x<<","<<y<<","<<r<<","<<c<<") [simulated]\n";};
  h.screenLine=[](int x1,int y1,int x2,int y2,int32_t c){std::cout<<"screen_line("<<x1<<","<<y1<<","<<x2<<","<<y2<<","<<c<<") [simulated]\n";};
@@ -42,6 +46,13 @@ int main(int argc,char**argv){
  h.wifiConnect=[](){std::cout<<"wifi_connect() [simulated]\n";return true;};
  h.wifiConnected=[](){return true;};
  h.wifiHttpGet=[](const char* host,const char* path){std::cout<<"wifi_http_get("<<host<<","<<path<<") [simulated]\n";return true;};
+ h.wifiHttpsGet=[](const char* host,const char* path){std::cout<<"wifi_https_get("<<host<<","<<path<<") [simulated]\n";return true;};
+ h.wifiHttpPost=[](const char* host,const char* path,const char* body){std::cout<<"wifi_http_post("<<host<<","<<path<<","<<body<<") [simulated]\n";return true;};
+ h.wifiHttpsPost=[](const char* host,const char* path,const char* body){std::cout<<"wifi_https_post("<<host<<","<<path<<","<<body<<") [simulated]\n";return true;};
+ h.wifiImageGet=[](const char* host,const char* path){std::cout<<"wifi_image_get("<<host<<","<<path<<") [simulated]\n";return true;};
+ h.wifiHttpBodySize=[](){return 0;}; h.wifiHttpBodyByte=[](int){return -1;};
+ h.jsonNumber=[](const char*){return std::numeric_limits<float>::quiet_NaN();};
+ h.jsonBool=[](const char*){return -1;}; h.jsonStringLength=[](const char*){return -1;}; h.jsonStringByte=[](const char*,int){return -1;};
  h.wifiHttpStatus=[](){return 200;};
  h.wifiHttpBytes=[](){return 512;};
  h.imageBmp=[](const char* path,int x,int y){std::cout<<"image_bmp("<<path<<","<<x<<","<<y<<") [simulated]\n";return true;};

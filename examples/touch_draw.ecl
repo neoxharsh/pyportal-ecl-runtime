@@ -1,24 +1,15 @@
-// Draw a marker and line at each touch. Tap the upper-left corner to return.
+// Draw a marker and line while held. Use the firmware HOME button to return.
 screen_clear(BLACK)
 screen_text_color(WHITE)
-screen_text(8, 8, "Touch to draw")
-screen_text(8, 34, "Top-left: menu")
+screen_text(8.0, 8.0, "Touch to draw")
+screen_text(8.0, 34.0, "Drag to draw; HOME returns")
 
-while (1) {
+while (1.0) {
     if (touch_pressed()) {
         let x = touch_x()
         let y = touch_y()
-        if (x < 54) {
-            if (y < 56) {
-                while (touch_pressed()) {
-                    wait(20)
-                }
-                app_menu()
-            }
-        }
-        screen_line(120, 160, x, y, YELLOW)
-        screen_circle(x, y, 7, RED)
-        wait(120)
+        screen_line(120.0, 160.0, x, y, YELLOW)
+        screen_circle(x, y, 7.0, RED)
     }
-    wait(20)
+    wait(20.0)
 }

@@ -1,24 +1,20 @@
 // PyPortal's ambient light sensor is wired to A2.
 screen_clear(BLACK)
-screen_text_size(1)
+screen_text_size(1.0)
 screen_text_color(CYAN)
-screen_text(8, 8, "LIGHT SENSOR")
+screen_text(8.0, 8.0, "LIGHT SENSOR")
 screen_text_color(WHITE)
-screen_text(8, 40, "A2 ADC:")
-screen_text(8, 120, "Relative level:")
-screen_text(8, 286, "Use HOME button to return")
-while (1) {
+screen_text(8.0, 40.0, "A2 ADC:")
+screen_text(8.0, 120.0, "Relative level:")
+screen_text(8.0, 286.0, "Use HOME button to return")
+while (1.0) {
     let light = analog_read(A2)
-    screen_rect(145, 40, 85, 16, BLACK)
-    screen_number(152, 40, light)
-    screen_rect(8, 90, 224, 24, BLACK)
-    screen_rect(8, 90, light / 5, 24, YELLOW)
-    screen_rect(8, 120, 224, 14, BLACK)
-    screen_number(8, 120, light * 100 / 1023)
-    screen_text(100, 120, "%")
-    if (touch_pressed()) {
-        while (touch_pressed()) { wait(20) }
-        app_menu()
-    }
-    wait(100)
+    screen_rect(145.0, 40.0, 85.0, 16.0, BLACK)
+    screen_number(152.0, 40.0, light)
+    screen_rect(8.0, 90.0, 224.0, 24.0, BLACK)
+    screen_rect(8.0, 90.0, light / 5.0, 24.0, YELLOW)
+    screen_rect(8.0, 120.0, 224.0, 14.0, BLACK)
+    screen_number(8.0, 120.0, light * 100.0 / 1023.0)
+    screen_text(100.0, 120.0, "%")
+    wait(100.0)
 }

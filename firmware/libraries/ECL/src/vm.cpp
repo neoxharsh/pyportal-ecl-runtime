@@ -1,4 +1,6 @@
 #include "ecl/vm.hpp"
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -14,7 +16,7 @@ bool instructionSize(const uint8_t* code, size_t size, size_t pc, size_t& bytes)
   if (pc >= size) return false;
   const Op op = static_cast<Op>(code[pc]);
   size_t operandBytes = 0;
-  if (op == Op::PushI32 || op == Op::Jump || op == Op::JumpIfFalse) operandBytes = 4;
+  if (op == Op::PushI32 || op == Op::PushF32 || op == Op::Jump || op == Op::JumpIfFalse) operandBytes = 4;
   else if (op == Op::Load || op == Op::Store) operandBytes = 1;
   else if (op == Op::ScreenText || op == Op::UiButton) {
     if (size - pc < 2) return false;
@@ -38,7 +40,14 @@ bool instructionSize(const uint8_t* code, size_t size, size_t pc, size_t& bytes)
     bytes = total;
     return true;
   }
-  else if (op == Op::WifiHttpGet) {
+  else if (op == Op::JsonNumber || op == Op::JsonBool || op == Op::JsonStringLength || op == Op::JsonStringByte) {
+    if (size - pc < 2) return false;
+    const size_t keyBytes = code[pc + 1];
+    if (!keyBytes || keyBytes > size - pc - 2 || code[pc + 1 + keyBytes] != 0) return false;
+    bytes = 2 + keyBytes;
+    return true;
+  }
+  else if (op == Op::WifiHttpGet || op == Op::WifiImageGet || op == Op::WifiHttpsGet) {
     if (size - pc < 4) return false;
     const size_t hostBytes = code[pc + 1];
     if (!hostBytes || hostBytes > size - pc - 3 || code[pc + 1 + hostBytes] != 0) return false;
@@ -47,6 +56,18 @@ bool instructionSize(const uint8_t* code, size_t size, size_t pc, size_t& bytes)
     const size_t pathBytes = code[pathOffset];
     if (pathBytes > size - pathOffset - 1 || code[pathOffset + pathBytes] != 0) return false;
     bytes = 3 + hostBytes + pathBytes;
+    return true;
+  }
+  else if (op == Op::WifiHttpPost || op == Op::WifiHttpsPost) {
+    if (size - pc < 6) return false;
+    size_t offset = pc + 1;
+    for (int field = 0; field < 3; ++field) {
+      if (offset >= size || !code[offset]) return false;
+      const size_t fieldBytes = code[offset++];
+      if (fieldBytes > size - offset || code[offset + fieldBytes - 1] != 0) return false;
+      offset += fieldBytes;
+    }
+    bytes = offset - pc;
     return true;
   }
   else if (op == Op::ImageBmp || op == Op::ImagePng || op == Op::FileSize || op == Op::FileReadByte) {
@@ -71,7 +92,7 @@ bool verify(const uint8_t* code, size_t size, uint8_t* boundaries,
   for (size_t pc = 0; pc < size;) {
     boundaries[pc] = 1;
     const uint8_t raw = code[pc];
-    if (raw > static_cast<uint8_t>(Op::UiSlider)) {
+    if (raw > static_cast<uint8_t>(Op::JsonStringByte)) {
       error = "Unknown opcode"; return false;
     }
     const Op op = static_cast<Op>(raw);
@@ -113,10 +134,11 @@ bool verify(const uint8_t* code, size_t size, uint8_t* boundaries,
         size_t required = 0;
         int delta = 0;
         switch (op) {
-          case Op::PushI32: case Op::Load: case Op::GpioRead: delta = 1; required = op == Op::GpioRead ? 1 : 0; break;
+          case Op::PushI32: case Op::PushF32: case Op::Load: case Op::GpioRead: delta = 1; required = op == Op::GpioRead ? 1 : 0; break;
           case Op::Store: case Op::WaitMs: case Op::Print: case Op::Pop: delta = -1; required = 1; break;
           case Op::ScreenClear: case Op::ScreenTextColor: case Op::ScreenTextSize: delta = -1; required = 1; break;
           case Op::ScreenNumber: delta = -3; required = 3; break;
+          case Op::ScreenFloat: delta = -4; required = 4; break;
           case Op::FileWriteNumber: case Op::FileAppendNumber: delta = -1; required = 1; break;
           case Op::FileWriteText: case Op::FileAppendText: break;
           case Op::FileSize: delta = 1; break;
@@ -144,8 +166,21 @@ bool verify(const uint8_t* code, size_t size, uint8_t* boundaries,
           case Op::KeyboardShow: break;
           case Op::ScreenChar: delta = -3; required = 3; break;
           case Op::WifiWeatherGet: break;
+          case Op::NtpSync: break;
+          case Op::NtpEpoch: delta = 1; break;
+          case Op::WifiRandomImage: required = 1; break;
+          case Op::BleBegin: case Op::BleConnected: case Op::BleAvailable: case Op::BleRead: case Op::BleScanStart: case Op::BleScanCount: delta = 1; break;
+          case Op::BlePoll: case Op::BleScanStop: break;
+          case Op::BleWrite: delta = -1; required = 1; break;
+          case Op::BleScanDraw: delta = -3; required = 3; break;
+          case Op::WifiImageGet: delta = 1; break;
+          case Op::WifiHttpsGet: case Op::WifiHttpPost: case Op::WifiHttpsPost: break;
+          case Op::WifiHttpBodySize: case Op::JsonNumber: case Op::JsonBool:
+          case Op::JsonStringLength: delta = 1; break;
+          case Op::WifiHttpBodyByte: case Op::JsonStringByte: required = 1; break;
+          case Op::ScreenBrightness: delta = -1; required = 1; break;
           case Op::WifiWeatherTemperature: case Op::WifiWeatherHumidity: case Op::WifiWeatherCode: case Op::WifiHttpDone: delta = 1; break;
-          case Op::UiButton: delta = -4; required = 4; break;
+          case Op::UiButton: delta = -3; required = 4; break;
           case Op::UiSlider: delta = -3; required = 4; break;
           case Op::AppFolderId: delta = -1; required = 2; break;
           case Op::AppFolderDraw: case Op::AppsDrawInFolder: delta = -4; required = 4; break;
@@ -165,7 +200,8 @@ bool verify(const uint8_t* code, size_t size, uint8_t* boundaries,
           case Op::ScreenCircle: delta = -4; required = 4; break;
           case Op::ScreenLine: delta = -5; required = 5; break;
           case Op::ImageBmp: case Op::ImagePng: delta = -2; required = 2; break;
-          case Op::TouchPressed: case Op::TouchX: case Op::TouchY: case Op::TouchRawX: case Op::TouchRawY: delta = 1; break;
+          case Op::TouchPressed: case Op::TouchX: case Op::TouchY: case Op::TouchRawX: case Op::TouchRawY:
+      case Op::TouchJustPressed: case Op::TouchDragging: case Op::TouchReleased: case Op::WifiImageError: delta = 1; break;
           case Op::AppSwitch: delta = -1; required = 1; break;
           case Op::AppsCount: case Op::TimeMs: delta = 1; break;
           case Op::AppsDraw: delta = -3; required = 3; break;
@@ -205,8 +241,19 @@ bool verify(const uint8_t* code, size_t size, uint8_t* boundaries,
 
 VM::VM(Host host):host_(std::move(host)){}
 void VM::reset(){ std::memset(vars_,0,sizeof(vars_)); std::memset(array_,0,sizeof(array_)); sp_=0; pc_=0; lastFileWriteOk_=true; }
-bool VM::pop(int32_t& v){ if(!sp_) return false; v=stack_[--sp_]; return true; }
-bool VM::push(int32_t v){ if(sp_>=MaxStack) return false; stack_[sp_++]=v; return true; }
+bool VM::popValue(Value& v){ if(!sp_) return false; v=stack_[--sp_]; return true; }
+bool VM::pushValue(const Value& v){ if(sp_>=MaxStack) return false; stack_[sp_++]=v; return true; }
+bool VM::pop(int32_t& v){
+  Value value{};
+  if(!popValue(value)) return false;
+  if(!value.isFloat) { v=value.integer; return true; }
+  if(!std::isfinite(value.real)) { v=0; return true; }
+  if(value.real >= static_cast<float>(std::numeric_limits<int32_t>::max())) { v=std::numeric_limits<int32_t>::max(); return true; }
+  if(value.real <= static_cast<float>(std::numeric_limits<int32_t>::min())) { v=std::numeric_limits<int32_t>::min(); return true; }
+  v=static_cast<int32_t>(value.real);
+  return true;
+}
+bool VM::push(int32_t v){ Value value{}; value.integer=v; value.isFloat=false; return pushValue(value); }
 bool VM::readU8(uint8_t& v){ if(pc_>=codeSize_) return false; v=code_[pc_++]; return true; }
 bool VM::readI32(int32_t& v){ if(pc_+4>codeSize_) return false; v=readI32At(code_+pc_); pc_+=4; return true; }
 bool VM::load(const uint8_t* d,size_t n,uint8_t* storage,size_t capacity,
@@ -229,28 +276,78 @@ bool VM::run(std::string& e,size_t maxSteps){
     if(++serviceTicks>=256){serviceTicks=0;if(host_.service)host_.service();if(host_.exitRequested&&host_.exitRequested())return true;}
     if(maxSteps && ++steps>maxSteps){e="Execution step limit reached";return false;}
     uint8_t raw; if(!readU8(raw)){e="Unexpected end of bytecode";return false;} Op op=(Op)raw; int32_t a,b,c;
+    Value valueA{}, valueB{}, valueR{};
+    auto truth = [](const Value& value) { return value.isFloat ? value.real != 0.0f : value.integer != 0; };
+    auto asFloat = [](const Value& value) { return value.isFloat ? value.real : static_cast<float>(value.integer); };
+    auto asInt = [](const Value& value) {
+      if(!value.isFloat) return value.integer;
+      if(!std::isfinite(value.real)) return int32_t(0);
+      if(value.real >= static_cast<float>(std::numeric_limits<int32_t>::max())) return std::numeric_limits<int32_t>::max();
+      if(value.real <= static_cast<float>(std::numeric_limits<int32_t>::min())) return std::numeric_limits<int32_t>::min();
+      return static_cast<int32_t>(value.real);
+    };
     switch(op){
       case Op::Halt:return true;
       case Op::PushI32: if(!readI32(a)||!push(a)){e="Push overflow or truncated operand";return false;} break;
-      case Op::Load: if(!readU8(raw)||raw>=MaxVars||!push(vars_[raw])){e="Invalid variable load";return false;} break;
-      case Op::Store: if(!readU8(raw)||raw>=MaxVars||!pop(a)){e="Invalid variable store";return false;} vars_[raw]=a; break;
+      case Op::PushF32:
+        if(!readI32(a)){e="Truncated float operand";return false;}
+        valueR.real=0.0f; { const uint32_t bits=static_cast<uint32_t>(a); std::memcpy(&valueR.real,&bits,sizeof(valueR.real)); }
+        valueR.isFloat=true;
+        if(!pushValue(valueR)){e="Stack overflow";return false;}
+        break;
+      case Op::Load: if(!readU8(raw)||raw>=MaxVars||!pushValue(vars_[raw])){e="Invalid variable load";return false;} break;
+      case Op::Store: if(!readU8(raw)||raw>=MaxVars||!popValue(valueA)){e="Invalid variable store";return false;} vars_[raw]=valueA; break;
       case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod:
       case Op::Eq: case Op::Ne: case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
-        if(!pop(b)||!pop(a)){e="Stack underflow";return false;}
-        if(op==Op::Add)a=static_cast<int32_t>(uint32_t(a)+uint32_t(b)); else if(op==Op::Sub)a=static_cast<int32_t>(uint32_t(a)-uint32_t(b)); else if(op==Op::Mul)a=static_cast<int32_t>(uint32_t(a)*uint32_t(b));
-        else if(op==Op::Div){if(!b){e="Division by zero";return false;}if(a==std::numeric_limits<int32_t>::min()&&b==-1){e="Division overflow";return false;}a/=b;}
-        else if(op==Op::Mod){if(!b){e="Modulo by zero";return false;}if(a==std::numeric_limits<int32_t>::min()&&b==-1){e="Modulo overflow";return false;}a%=b;}
-        else if(op==Op::Eq)a=(a==b); else if(op==Op::Ne)a=(a!=b); else if(op==Op::Lt)a=(a<b); else if(op==Op::Le)a=(a<=b); else if(op==Op::Gt)a=(a>b); else a=(a>=b);
-        if(!push(a)){e="Stack overflow";return false;} break;
-      case Op::Neg: if(!pop(a)||!push(static_cast<int32_t>(uint32_t(0)-uint32_t(a)))){e="Stack error";return false;} break;
-      case Op::Not: if(!pop(a)||!push(!a)){e="Stack error";return false;} break;
+        if(!popValue(valueB)||!popValue(valueA)){e="Stack underflow";return false;}
+        if(valueA.isFloat||valueB.isFloat){
+          const float left=asFloat(valueA), right=asFloat(valueB);
+          if(op==Op::Add)valueR.real=left+right;
+          else if(op==Op::Sub)valueR.real=left-right;
+          else if(op==Op::Mul)valueR.real=left*right;
+          else if(op==Op::Div){if(right==0.0f){e="Division by zero";return false;}valueR.real=left/right;}
+          else if(op==Op::Mod){if(right==0.0f){e="Modulo by zero";return false;}valueR.real=std::fmod(left,right);}
+          else { valueR.isFloat=false;
+            if(op==Op::Eq)valueR.integer=left==right; else if(op==Op::Ne)valueR.integer=left!=right;
+            else if(op==Op::Lt)valueR.integer=left<right; else if(op==Op::Le)valueR.integer=left<=right;
+            else if(op==Op::Gt)valueR.integer=left>right; else valueR.integer=left>=right;
+            if(!pushValue(valueR)){e="Stack overflow";return false;} break;
+          }
+          valueR.isFloat=true;
+        } else {
+          const int32_t left=valueA.integer, right=valueB.integer;
+          valueR.isFloat=false;
+          if(op==Op::Add)valueR.integer=static_cast<int32_t>(uint32_t(left)+uint32_t(right));
+          else if(op==Op::Sub)valueR.integer=static_cast<int32_t>(uint32_t(left)-uint32_t(right));
+          else if(op==Op::Mul)valueR.integer=static_cast<int32_t>(uint32_t(left)*uint32_t(right));
+          else if(op==Op::Div){if(!right){e="Division by zero";return false;}if(left==std::numeric_limits<int32_t>::min()&&right==-1){e="Division overflow";return false;}valueR.integer=left/right;}
+          else if(op==Op::Mod){if(!right){e="Modulo by zero";return false;}if(left==std::numeric_limits<int32_t>::min()&&right==-1){e="Modulo overflow";return false;}valueR.integer=left%right;}
+          else if(op==Op::Eq)valueR.integer=left==right; else if(op==Op::Ne)valueR.integer=left!=right;
+          else if(op==Op::Lt)valueR.integer=left<right; else if(op==Op::Le)valueR.integer=left<=right;
+          else if(op==Op::Gt)valueR.integer=left>right; else valueR.integer=left>=right;
+        }
+        if(!pushValue(valueR)){e="Stack overflow";return false;} break;
+      case Op::Neg:
+        if(!popValue(valueA)){e="Stack error";return false;}
+        if(valueA.isFloat)valueA.real=-valueA.real; else valueA.integer=static_cast<int32_t>(uint32_t(0)-uint32_t(valueA.integer));
+        if(!pushValue(valueA)){e="Stack error";return false;}
+        break;
+      case Op::Not:
+        if(!popValue(valueA)){e="Stack error";return false;}
+        valueR.integer=!truth(valueA); valueR.isFloat=false;
+        if(!pushValue(valueR)){e="Stack error";return false;}
+        break;
       case Op::Jump: if(!readI32(a)){e="Invalid jump";return false;} pc_=(size_t)a; break;
-      case Op::JumpIfFalse: if(!readI32(a)||!pop(b)){e="Invalid conditional jump";return false;} if(!b)pc_=(size_t)a; break;
+      case Op::JumpIfFalse: if(!readI32(a)||!popValue(valueA)){e="Invalid conditional jump";return false;} if(!truth(valueA))pc_=(size_t)a; break;
       case Op::GpioMode: if(!pop(b)||!pop(a)){e="GPIO mode stack error";return false;} if(host_.gpioMode)host_.gpioMode(a,b); break;
       case Op::GpioWrite: if(!pop(b)||!pop(a)){e="GPIO write stack error";return false;} if(host_.gpioWrite)host_.gpioWrite(a,b); break;
       case Op::GpioRead: if(!pop(a)||!push(host_.gpioRead?host_.gpioRead(a):0)){e="GPIO read stack error";return false;} break;
       case Op::WaitMs: if(!pop(a)){e="WAIT stack error";return false;} if(a<0){e="Negative wait";return false;} if(host_.waitMs)host_.waitMs((uint32_t)a); break;
-      case Op::Print: if(!pop(a)){e="PRINT stack error";return false;} if(host_.print)host_.print(a); break;
+      case Op::Print:
+        if(!popValue(valueA)){e="PRINT stack error";return false;}
+        if(valueA.isFloat) { if(host_.printFloat)host_.printFloat(valueA.real); else if(host_.print)host_.print(static_cast<int32_t>(valueA.real)); }
+        else if(host_.print)host_.print(valueA.integer);
+        break;
       case Op::Pop: if(!pop(a)){e="Stack underflow";return false;} break;
       case Op::ScreenClear: if(!pop(a)){e="SCREEN_CLEAR stack error";return false;} if(host_.screenClear)host_.screenClear(a); break;
       case Op::ScreenText:
@@ -274,10 +371,30 @@ bool VM::run(std::string& e,size_t maxSteps){
       case Op::ScreenTextColor:
         if(!pop(a)){e="SCREEN_TEXT_COLOR stack error";return false;} if(host_.screenTextColor)host_.screenTextColor(a); break;
       case Op::ScreenNumber:
-        if(!pop(a)||!pop(b)){e="SCREEN_NUMBER stack error";return false;}
-        { int32_t x; if(!pop(x)){e="SCREEN_NUMBER stack error";return false;} if(host_.screenNumber)host_.screenNumber(x,b,a); }
+        if(!popValue(valueA)||!pop(b)){e="SCREEN_NUMBER stack error";return false;}
+        { int32_t x; if(!pop(x)){e="SCREEN_NUMBER stack error";return false;}
+          if(valueA.isFloat&&host_.screenFloat)host_.screenFloat(x,b,valueA.real,2);
+          else if(host_.screenNumber)host_.screenNumber(x,b,asInt(valueA)); }
+        break;
+      case Op::ScreenFloat:
+        if(!pop(a)||!popValue(valueA)||!pop(b)||!pop(c)){e="SCREEN_FLOAT stack error";return false;}
+        if(host_.screenFloat)host_.screenFloat(c,b,valueA.isFloat?valueA.real:static_cast<float>(valueA.integer),a);
         break;
       case Op::TouchPressed: if(!push(host_.touchPressed&&host_.touchPressed()?1:0)){e="Stack overflow";return false;} break;
+      case Op::TouchJustPressed: if(!push(host_.touchJustPressed&&host_.touchJustPressed()?1:0)){e="Stack overflow";return false;} break;
+      case Op::TouchDragging: if(!push(host_.touchDragging&&host_.touchDragging()?1:0)){e="Stack overflow";return false;} break;
+      case Op::TouchReleased: if(!push(host_.touchReleased&&host_.touchReleased()?1:0)){e="Stack overflow";return false;} break;
+      case Op::WifiImageError: if(!push(host_.wifiImageError?host_.wifiImageError():0)){e="Stack overflow";return false;} break;
+      case Op::BleBegin: if(!push(host_.bleBegin&&host_.bleBegin()?1:0)){e="BLE_BEGIN stack error";return false;} break;
+      case Op::BlePoll: if(host_.blePoll)host_.blePoll(); break;
+      case Op::BleConnected: if(!push(host_.bleConnected&&host_.bleConnected()?1:0)){e="BLE_CONNECTED stack error";return false;} break;
+      case Op::BleAvailable: if(!push(host_.bleAvailable?host_.bleAvailable():0)){e="BLE_AVAILABLE stack error";return false;} break;
+      case Op::BleRead: if(!push(host_.bleRead?host_.bleRead():-1)){e="BLE_READ stack error";return false;} break;
+      case Op::BleWrite: if(!pop(a)||!push(host_.bleWrite&&host_.bleWrite(a)?1:0)){e="BLE_WRITE stack error";return false;} break;
+      case Op::BleScanStart: if(!push(host_.bleScanStart&&host_.bleScanStart()?1:0)){e="BLE_SCAN_START stack error";return false;} break;
+      case Op::BleScanStop: if(host_.bleScanStop)host_.bleScanStop(); break;
+      case Op::BleScanCount: if(!push(host_.bleScanCount?host_.bleScanCount():0)){e="BLE_SCAN_COUNT stack error";return false;} break;
+      case Op::BleScanDraw: if(!pop(c)||!pop(b)||!pop(a)){e="BLE_SCAN_DRAW stack underflow";return false;} if(host_.bleScanDraw)host_.bleScanDraw(a,b,c); break;
       case Op::TouchX: if(!push(host_.touchX?host_.touchX():-1)){e="Stack overflow";return false;} break;
       case Op::TouchY: if(!push(host_.touchY?host_.touchY():-1)){e="Stack overflow";return false;} break;
       case Op::AppSwitch:
@@ -335,15 +452,19 @@ bool VM::run(std::string& e,size_t maxSteps){
         if(!pop(a)){e="SCREEN_TEXT_SIZE stack error";return false;}
         if(host_.screenTextSize)host_.screenTextSize(a);
         break;
+      case Op::ScreenBrightness:
+        if(!pop(a)){e="SCREEN_BRIGHTNESS stack error";return false;}
+        if(host_.screenBrightness)host_.screenBrightness(a);
+        break;
       case Op::TouchRawX: if(!push(host_.touchRawX?host_.touchRawX():-1)){e="Stack overflow";return false;} break;
       case Op::TouchRawY: if(!push(host_.touchRawY?host_.touchRawY():-1)){e="Stack overflow";return false;} break;
       case Op::ArrayRead:
         if(!pop(a) || a < 0 || static_cast<size_t>(a) >= MaxArrayItems){e="Array index out of range";return false;}
-        if(!push(array_[a])){e="Stack overflow";return false;}
+        if(!pushValue(array_[a])){e="Stack overflow";return false;}
         break;
       case Op::ArrayWrite:
-        if(!pop(b)||!pop(a)||a<0||static_cast<size_t>(a)>=MaxArrayItems){e="Array index out of range";return false;}
-        array_[a]=b;
+        if(!popValue(valueA)||!pop(a)||a<0||static_cast<size_t>(a)>=MaxArrayItems){e="Array index out of range";return false;}
+        array_[a]=valueA;
         break;
       case Op::RandomRange:
         if(!pop(b)||!pop(a)||b<=a){e="Invalid random range";return false;}
@@ -413,6 +534,15 @@ bool VM::run(std::string& e,size_t maxSteps){
         break;
       case Op::WifiHttpDone:
         if(!push(host_.wifiHttpDone&&host_.wifiHttpDone()?1:0)){e="WiFi HTTP done stack error";return false;}
+        break;
+      case Op::NtpSync:
+        if(host_.ntpSync) host_.ntpSync();
+        break;
+      case Op::NtpEpoch:
+        if(!push(host_.ntpEpoch?host_.ntpEpoch():-1)){e="NTP_EPOCH stack error";return false;}
+        break;
+      case Op::WifiRandomImage:
+        if(!pop(a)||!push(host_.wifiRandomImage&&host_.wifiRandomImage(a)?1:0)){e="WIFI_RANDOM_IMAGE stack error";return false;}
         break;
       case Op::UiButton:
         { if(!readU8(raw)||!raw||raw>codeSize_-pc_||code_[pc_+raw-1]!=0){e="UI_BUTTON label operand error";return false;}
@@ -489,6 +619,61 @@ bool VM::run(std::string& e,size_t maxSteps){
         if(host_.wifiHttpGet)host_.wifiHttpGet(host,path);
         break;
       }
+      case Op::WifiImageGet: {
+        uint8_t hostLength=0, pathLength=0;
+        if(!readU8(hostLength)||!hostLength||hostLength>codeSize_-pc_||code_[pc_+hostLength-1]!=0){e="Invalid image host";return false;}
+        const char* host=reinterpret_cast<const char*>(code_+pc_); pc_+=hostLength;
+        if(!readU8(pathLength)||!pathLength||pathLength>codeSize_-pc_||code_[pc_+pathLength-1]!=0){e="Invalid image path";return false;}
+        const char* path=reinterpret_cast<const char*>(code_+pc_); pc_+=pathLength;
+        if(!push(host_.wifiImageGet&&host_.wifiImageGet(host,path)?1:0)){e="Image request stack error";return false;}
+        break;
+      }
+      case Op::WifiHttpsGet: {
+        uint8_t hostLength=0, pathLength=0;
+        if(!readU8(hostLength)||!hostLength||hostLength>codeSize_-pc_||code_[pc_+hostLength-1]!=0){e="Invalid HTTPS host";return false;}
+        const char* host=reinterpret_cast<const char*>(code_+pc_); pc_+=hostLength;
+        if(!readU8(pathLength)||!pathLength||pathLength>codeSize_-pc_||code_[pc_+pathLength-1]!=0){e="Invalid HTTPS path";return false;}
+        const char* path=reinterpret_cast<const char*>(code_+pc_); pc_+=pathLength;
+        if(host_.wifiHttpsGet)host_.wifiHttpsGet(host,path);
+        break;
+      }
+      case Op::WifiHttpPost: case Op::WifiHttpsPost: {
+        const char* fields[3] = {};
+        for (int i=0; i<3; ++i) {
+          uint8_t length=0;
+          if(!readU8(length)||!length||length>codeSize_-pc_||code_[pc_+length-1]!=0){e="Invalid HTTP POST operand";return false;}
+          fields[i]=reinterpret_cast<const char*>(code_+pc_); pc_+=length;
+        }
+        if(op==Op::WifiHttpsPost) { if(host_.wifiHttpsPost)host_.wifiHttpsPost(fields[0],fields[1],fields[2]); }
+        else if(host_.wifiHttpPost)host_.wifiHttpPost(fields[0],fields[1],fields[2]);
+        break;
+      }
+      case Op::WifiHttpBodySize:
+        if(!push(host_.wifiHttpBodySize?host_.wifiHttpBodySize():0)){e="HTTP body size stack error";return false;}
+        break;
+      case Op::WifiHttpBodyByte:
+        if(!pop(a)||!push(host_.wifiHttpBodyByte?host_.wifiHttpBodyByte(a):-1)){e="HTTP body byte stack error";return false;}
+        break;
+      case Op::JsonNumber: case Op::JsonBool: case Op::JsonStringLength: {
+        uint8_t length=0;
+        if(!readU8(length)||!length||length>codeSize_-pc_||code_[pc_+length-1]!=0){e="Invalid JSON key";return false;}
+        const char* key=reinterpret_cast<const char*>(code_+pc_); pc_+=length;
+        if(op==Op::JsonNumber) {
+          Value value{}; value.real=host_.jsonNumber?host_.jsonNumber(key):NAN; value.isFloat=true;
+          if(!pushValue(value)){e="JSON number stack error";return false;}
+        } else {
+          const int value=op==Op::JsonBool?(host_.jsonBool?host_.jsonBool(key):-1):(host_.jsonStringLength?host_.jsonStringLength(key):-1);
+          if(!push(value)){e="JSON value stack error";return false;}
+        }
+        break;
+      }
+      case Op::JsonStringByte: {
+        uint8_t length=0;
+        if(!readU8(length)||!length||length>codeSize_-pc_||code_[pc_+length-1]!=0){e="Invalid JSON string key";return false;}
+        const char* key=reinterpret_cast<const char*>(code_+pc_); pc_+=length;
+        if(!pop(a)||!push(host_.jsonStringByte?host_.jsonStringByte(key,a):-1)){e="JSON string byte stack error";return false;}
+        break;
+      }
       case Op::WifiHttpStatus:
         if(!push(host_.wifiHttpStatus?host_.wifiHttpStatus():-1)){e="Stack overflow";return false;}
         break;
@@ -530,7 +715,15 @@ bool VM::run(std::string& e,size_t maxSteps){
         const char* text = nullptr;
         int32_t number = 0;
         if (isNumber) {
-          if(!pop(number)){e="FILE_WRITE stack error";return false;}
+          if(!popValue(valueA)){e="FILE_WRITE stack error";return false;}
+          if(valueA.isFloat) {
+            char floatText[32];
+            const int written=std::snprintf(floatText,sizeof(floatText),"%.4f\n",static_cast<double>(valueA.real));
+            if(written<=0||static_cast<size_t>(written)>=sizeof(floatText)){e="FILE_WRITE float formatting failed";return false;}
+            lastFileWriteOk_=host_.fileWrite&&host_.fileWrite(path,floatText,0,false,append);
+            break;
+          }
+          number=valueA.integer;
         } else {
           uint8_t textLength = 0;
           if(!readU8(textLength) || !textLength || textLength > codeSize_ - pc_ || code_[pc_ + textLength - 1] != 0) {

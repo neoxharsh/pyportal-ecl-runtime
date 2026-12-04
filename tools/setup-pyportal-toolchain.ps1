@@ -47,8 +47,17 @@ Write-Host 'Installing networking, flash storage, and image decoder libraries...
 & $Cli lib install 'Adafruit ImageReader Library'
 & $Cli lib install 'JPEGDecoder'
 & $Cli lib install 'PNGdec'
+$JpegConfig = Join-Path $User 'libraries/JPEGDecoder/src/User_Config.h'
+if (Test-Path $JpegConfig) {
+    # ECL uses JPEGDecoder's in-memory decodeArray() API. Its default SD adapter
+    # imports Arduino SD, which conflicts with the SdFat version used for apps.
+    $JpegText = [System.IO.File]::ReadAllText($JpegConfig)
+    $JpegText = [regex]::Replace($JpegText, '(?m)^#define LOAD_SD_LIBRARY\b', '// #define LOAD_SD_LIBRARY')
+    [System.IO.File]::WriteAllText($JpegConfig, $JpegText)
+}
 Write-Host 'Installing optional BLE, cooperative scheduler, and cryptography libraries...'
 & $Cli lib install 'ArduinoBLE'
+& (Join-Path $PSScriptRoot 'patch-arduino-ble.ps1')
 & $Cli lib install 'TaskScheduler'
 & $Cli lib install 'Crypto'
 Write-Host 'Installing the local ECL library into the project Arduino workspace...'

@@ -1,39 +1,38 @@
 // Periodically check internet access using a small plain HTTP request.
-let connected = 0
-let status = -1
-let bytes = 0
-let checks = 0
+let connected = 0.0
+let status = -1.0
+let bytes = 0.0
+let checks = 0.0
 screen_clear(BLACK)
 screen_text_color(CYAN)
-screen_text(8, 8, "WI-FI INTERNET CHECK")
+screen_text(8.0, 8.0, "WI-FI INTERNET CHECK")
 screen_text_color(WHITE)
-screen_text(8, 286, "Use HOME button to return")
+screen_text(8.0, 286.0, "Use HOME button to return")
 wifi_connect()
-while (!wifi_connected()) { wait(100) }
-while (1) {
-    checks = checks + 1
+while (!wifi_connected()) { wait(100.0) }
+while (1.0) {
+    checks = checks + 1.0
     connected = wifi_connected()
-    screen_rect(8, 44, 224, 144, BLACK)
-    screen_text(8, 44, "Check number:")
-    screen_number(136, 44, checks)
+    screen_rect(8.0, 44.0, 224.0, 144.0, BLACK)
+    screen_text(8.0, 44.0, "Check number:")
+    screen_number(136.0, 44.0, checks)
     if (connected) {
         screen_text_color(GREEN)
-        screen_text(8, 72, "Wi-Fi connected")
+        screen_text(8.0, 72.0, "Wi-Fi connected")
         screen_text_color(WHITE)
         wifi_http_get("example.com", "/")
-        while (!wifi_http_done()) { wait(30) }
+        while (!wifi_http_done()) { wait(30.0) }
         status = wifi_http_status()
         bytes = wifi_http_bytes()
-        screen_text(8, 104, "HTTP status:")
-        screen_number(112, 104, status)
-        screen_text(8, 132, "Received bytes:")
-        screen_number(136, 132, bytes)
+        screen_text(8.0, 104.0, "HTTP status:")
+        screen_number(112.0, 104.0, status)
+        screen_text(8.0, 132.0, "Received bytes:")
+        screen_number(136.0, 132.0, bytes)
     } else {
         screen_text_color(RED)
-        screen_text(8, 72, "Wi-Fi disconnected")
+        screen_text(8.0, 72.0, "Wi-Fi disconnected")
         screen_text_color(WHITE)
         wifi_connect()
     }
-    if (touch_pressed()) { while (touch_pressed()) { wait(20) } app_menu() }
-    wait(8000)
+    wait(8000.0)
 }

@@ -27,29 +27,31 @@ while (1) {
 }
 ```
 
-Supported language features: integer literals, variables, arithmetic, comparisons, unary `!`/`-`, `if`/`else`, `while`, GPIO, ADC/PWM, I2C, SPI, UART, waits, serial print, PyPortal display drawing, selectable text size, touch input, files, and SD-card app switching. Blocks use braces. Semicolons are optional.
+Supported language features: integer and single-precision floating-point literals, typed variables and arrays, arithmetic, comparisons, unary `!`/`-`, `if`/`else`, `while`, GPIO, ADC/PWM, I2C, SPI, UART, waits, serial print, PyPortal display drawing, selectable text size, touch input, files, and SD-card app switching. Blocks use braces. Semicolons are optional.
 
 `INPUT` and `LOW` evaluate to 0; `OUTPUT` and `HIGH` evaluate to 1. Boolean values are integers (0/1). String literals are supported only by built-ins that take literal strings. See the full reference for array and peripheral APIs and unsupported MCU features.
 
 Display calls are `screen_clear(color)`, `screen_text_color(color)`, `screen_text_size(size)`, `screen_text(x, y, "text")`, `screen_number(x, y, value)`, `screen_rect(x, y, width, height, color)`, `screen_circle(x, y, radius, color)`, and `screen_line(x1, y1, x2, y2, color)`. Text size is clamped to 1–4 (the Adafruit GFX built-in font scales in pixel multiples). Rectangles and circles are filled. Coordinates use the display's default portrait orientation (240 × 320). Colors use RGB565; `BLACK`, `WHITE`, `RED`, `GREEN`, `BLUE`, `YELLOW`, `CYAN`, and `MAGENTA` are provided.
 
-Touch calls are `touch_pressed()`, `touch_x()`, and `touch_y()`. Read coordinates after calling `touch_pressed()` in the same loop; coordinates are `-1` when no touch is active. The launcher supports nested folders under `/apps` (and `/flash/apps` when QSPI is mounted). `folder_count(parent)`, `folder_id(parent,index)`, `folder_draw(parent,index,x,y)`, `folder_title(folder,x,y)`, `folder_parent(folder)`, and `folder_valid(folder)` navigate the tree. `app_count_in(folder)`, `app_draw_in(folder,index,x,y)`, and `app_run_in(folder,index)` list and run files in that folder. `launcher_state_get(slot)` / `launcher_state_set(slot,value)` retain the current folder and page in `/launcher.state` on SD, so `app_menu()` returns to the previous app-list position. `app_count()`, `app_draw(index,x,y)`, and `app_run(index)` remain available for a flat list. `app_menu()` returns to `/start.ecb`; `time_ms()` returns the millisecond timer. There is no fixed app-count limit; the SD card's directory capacity is the limit. The folder index is bounded to 127 non-root folders and 10 levels deep. App names can use FAT-compatible long filenames up to 255 characters and must end in `.ecb`.
+Touch calls are `touch_pressed()` (held state), `touch_just_pressed()` (one-shot press event), `touch_dragging()` (held contact moved at least 8 screen pixels), `touch_released()` (one-shot release event), `touch_x()`, and `touch_y()`. Coordinates update during a drag and are `-1` when no touch is active. Use event calls for taps and held/drag calls for continuous interactions; touch handling does not wait for a finger to lift. Firmware HOME returns to the launcher. The launcher supports nested folders under `/apps` (and `/flash/apps` when QSPI is mounted). `folder_count(parent)`, `folder_id(parent,index)`, `folder_draw(parent,index,x,y)`, `folder_title(folder,x,y)`, `folder_parent(folder)`, and `folder_valid(folder)` navigate the tree. `app_count_in(folder)`, `app_draw_in(folder,index,x,y)`, and `app_run_in(folder,index)` list and run files in that folder. `launcher_state_get(slot)` / `launcher_state_set(slot,value)` retain the current folder and page in `/launcher.state`, so HOME returns to the previous app-list position. `app_count()`, `app_draw(index,x,y)`, and `app_run(index)` remain available for a flat list. `app_menu()` returns to `/start.ecb`; `time_ms()` returns the millisecond timer. There is no fixed app-count limit; the SD card's directory capacity is the limit. The folder index is bounded to 127 non-root folders and 10 levels deep. App names can use FAT-compatible long filenames up to 255 characters and must end in `.ecb`.
 
 Touch calibration is read from `/calibration.txt` on the SD card. Run `touch-calibrate.ecb`, hold each of the four corners and the center until it says captured, then lift your finger. The app shows each captured raw X/Y reading, saves all four raw corner pairs plus the center (`touch_center_x/y`), and reloads them immediately. Targets are (15,78), (225,78), (15,292), (225,292), and (120,185). The runtime maps both raw axes through a bilinear four-corner transform and applies a smooth center correction. `touch-monitor.ecb` shows live raw and mapped coordinates on screen. Touches do not paint a global marker over app graphics; each app has a firmware-drawn HOME button at the top right. If the calibration file is missing or invalid, built-in defaults are used.
 
-SD text files can be written with `file_write("/path.txt", "text")` and appended with `file_append("/path.txt", "text")`. `file_write_number(path, value)` and `file_append_number(path, value)` write a signed decimal value followed by a newline. Paths must be absolute and cannot contain `..`; parent directories must already exist. Text arguments are string literals up to 254 UTF-8 bytes. Writes are nonfatal; `file_write_ok()` reports whether the most recent write succeeded. See `examples/file_demo.ecl` and `examples/file_readback.ecl`.
+SD text files can be written with `file_write("/path.txt", "text")` and appended with `file_append("/path.txt", "text")`. `file_write_number(path, value)` and `file_append_number(path, value)` write numeric values followed by a newline; floats use four decimal places. Paths must be absolute and cannot contain `..`; parent directories must already exist. Text arguments are string literals up to 254 UTF-8 bytes. Writes are nonfatal; `file_write_ok()` reports whether the most recent write succeeded. See `examples/file_demo.ecl` and `examples/file_readback.ecl`.
 
-`file_size("/path")` returns the file size in bytes and `file_read_byte("/path", index)` returns a byte or `-1` on error/end of file. The same calls work with `/flash/...` paths when the QSPI FAT volume is mounted. `/flash/apps` is included in the launcher's app list after SD apps. QSPI mounting is read/write but deliberately never formats the chip automatically: if it has no FAT filesystem, it remains unavailable until it is initialized separately. SD apps and data continue to work independently.
+`file_size("/path")` returns the file size in bytes and `file_read_byte("/path", index)` returns a byte or `-1` on error/end of file. The same calls work with `/flash/...` paths when the QSPI FAT volume is mounted. QSPI mounting is read/write but deliberately never formats the chip. If `/flash/start.ecb` exists, QSPI becomes the primary app and data store: root paths such as `/sensor-log.txt`, images, Wi-Fi settings, and launcher state use QSPI, and the firmware can boot without an SD card. Otherwise `/...` uses SD and `/flash/...` addresses QSPI explicitly.
 
-`analog_read(pin)` returns the 10-bit ADC sample; `A0`–`A7` are PyPortal analog pin names. `screen_number(x,y,value)` renders live integer values on the display. `random(low, high)` returns a pseudo-random integer in the half-open range `[low, high)`. `array_read(index)` / `array_write(index, value)` access one fixed 1,000-element signed 32-bit array per VM; invalid indexes stop the app. `neopixel_begin(pin,count)`, `neopixel_set(index,r,g,b)`, and `neopixel_show()` drive a strip of at most 64 pixels on pins 2, 3, or 4. `speaker_tone(hz,duration_ms)` and `speaker_stop()` drive the onboard speaker. `temperature_centi_c()` reads the ADT7410 in hundredths of a degree Celsius, or returns `-99999` if it is unavailable. The hardware demos show their readings and status on-screen; `usb_serial.ecl` also mirrors a counter to USB Serial.
+To copy the full app bundle to the 8 MB QSPI, run the `usb-flash-drive` app and reset after it reports success. The computer mounts QSPI exclusively as a USB Mass Storage drive. Copy the contents of `build/sdcard-final/` to its root, safely eject it, delete `USBMODE.TXT` from that drive, and reset. ECL then boots `/flash/start.ecb` and indexes apps from QSPI. Copy `/wifi.txt` too if QSPI should work without relying on the SD card. USB Mass Storage mode is exclusive because simultaneous PC and firmware writes to one FAT volume can corrupt it.
+
+`analog_read(pin)` returns the 10-bit ADC sample; `A0`–`A7` are PyPortal analog pin names. `screen_number(x,y,value)` renders integers or floats (floats to two decimal places); `screen_float(x,y,value,decimals)` selects 0-6 fractional digits. `random(low, high)` returns a pseudo-random integer in the half-open range `[low, high)`. `array_read(index)` / `array_write(index, value)` access one fixed 1,000-element typed array per VM; invalid indexes stop the app. `neopixel_begin(pin,count)`, `neopixel_set(index,r,g,b)`, and `neopixel_show()` drive a strip of at most 64 pixels on pins 2, 3, or 4. `speaker_tone(hz,duration_ms)` and `speaker_stop()` drive the onboard speaker. `temperature_centi_c()` reads the ADT7410 in hundredths of a degree Celsius, or returns `-99999` if it is unavailable. The hardware demos show their readings and status on-screen; `usb_serial.ecl` also mirrors a counter to USB Serial.
 
 New display-first tools include `calculator.ecl` (touch keypad), `dashboard.ecl` (light, temperature, uptime, app count, Wi-Fi state), `sensor_logger.ecl` (samples written to `/sensor-log.txt` and shown live), `dice.ecl` (random number and pip display), and `wifi_http.ecl` (connection, HTTP status, and byte count). Wi-Fi credentials are read from `/wifi.txt`.
 
 The `examples/display_gallery/` folder contains 23 animated scenes (orbit, radar, equalizer, matrix rain, kaleidoscope, fireworks, tunnel, mosaic, and more). The gallery draws its title once and spaces updates to reduce repeated text drawing and fast refresh. Run `python tools/generate-display-gallery.py` to regenerate them; compile the files into `/apps` like other ECL programs. The image demo bundle includes `/images/sample.bmp` and `/images/sample.png`.
 
-Every app has a firmware-drawn HOME button at top right; touching elsewhere no longer exits. New examples include Wi-Fi weather/AP scanning, USB serial chat, a keyboard, orientation selection, GUI button/slider widgets, Voronoi, interactive Pascal/sieve/Fibonacci/number theory/probability/geometry/matrix/graph/sorting/conics, particle and pressure-diffusion simulations, and cooperative sensor/network suites.
+Every app has a firmware-drawn HOME button at top right; touching elsewhere no longer exits. New examples include Wi-Fi weather/AP scanning, BLE scanning and a BLE UART peripheral, USB serial chat, a keyboard, orientation selection, GUI button/slider widgets, Voronoi, interactive Pascal/sieve/Fibonacci/number theory/probability/geometry/matrix/graph/sorting/conics, particle and pressure-diffusion simulations, and cooperative sensor/network suites.
 
-`tools/build-app-bundle.ps1` compiles every top-level example and all 23 gallery scenes into category folders under `build/sdcard-final/apps` (`display`, `games`, `hardware`, `math`, `network`, `physics`, `storage`, `system`, `tools`, and `touch`), places `start.ecb` at the card root, creates sample BMP/PNG files under `/images`, and creates `build/pyportal-app-bundle.zip`. The firmware builds an alphabetized app/folder index at startup, so menu paging and selection do not repeatedly scan and sort the card. It also includes `calibration.txt` and `wifi.example.txt`; copy the latter to `/wifi.txt` and edit it before using Wi-Fi. Keep real credentials out of shared bundles.
+`tools/build-app-bundle.ps1` compiles every top-level example and all 23 gallery scenes into category folders under `build/sdcard-final/apps` (`display`, `games`, `hardware`, `math`, `network`, `physics`, `storage`, `system`, `tools`, and `touch`), places `start.ecb` at the card root, and creates sample BMP/PNG files plus twelve photographic PNGs under `/images`, then creates `build/pyportal-app-bundle.zip`. The firmware builds an alphabetized app/folder index at startup, so menu paging and selection do not repeatedly scan and sort the card. In nested folders, `..` is the first list item for parent navigation. The firmware HOME button is shown consistently in running apps. The bundle also includes `calibration.txt` and `wifi.example.txt`; copy the latter to `/wifi.txt` and edit it before using Wi-Fi. Keep real credentials out of shared bundles.
 
 Fast animation examples avoid clearing the entire TFT every frame, which removes the large blank flash between frames. Some scenes intentionally leave short trails. Drawing is still direct to the TFT (there is no full-screen frame buffer or panel sync signal), so rapid complex redraws can show partial-frame tearing; redraw smaller regions or slow the animation to reduce it further.
 
@@ -65,6 +67,16 @@ cmake --build build/host
 ```
 
 The blink program contains an intentional infinite loop. For the host simulator, interrupt it with Ctrl+C. For a finite smoke test, create a script with `print(42)` and compile/run it.
+
+On Windows, CMake also builds a graphical simulator and ECL source editor. It compiles and runs the open `.ecl` source, renders the 240 × 320 display calls, and sends mouse taps/drags to the app as touch input:
+
+```powershell
+cmake -S . -B build/host
+cmake --build build/host --config Release
+.\build\host\ecl-simulator.exe
+```
+
+Open or edit an app, use the Text/Button/Slider/Rect palette to insert GUI snippets, then select **Build + Run**. Hardware calls are simulated; BLE and network operations are reported as unavailable and need a real PyPortal for verification.
 
 ## Build on Windows
 
@@ -163,17 +175,17 @@ Replace `COMx` with the PyPortal port shown by `arduino-cli board list`. After r
 | Touch calibration from SD | Implemented; `/calibration.txt` is read at boot and calibrator writes it |
 | SD files | Write, append, size, and byte-offset read |
 | 8 MB QSPI | Existing FAT volume mounts as `/flash`; apps in `/flash/apps` are discovered; no automatic formatting |
-| Display | GFX primitives, text size, 23 animated examples |
-| Images | BMP and PNG decoding are bound to ECL; JPEGDecoder library is installed but JPEG is not yet exposed to ECL |
+| Display | GFX primitives, adjustable 0-1000 backlight brightness, text size, 23 animated examples |
+| Images | BMP/PNG from SD, twelve generated photographic gallery assets, and random web JPEG downloads |
 | NeoPixel, speaker, temperature, ADC, GPIO | ECL bindings and examples |
-| Arrays / random | 1,000 signed 32-bit values per VM; pseudo-random range |
-| Wi-Fi | Credentials read from `/wifi.txt`; WiFiNINA connection and plain HTTP GET are bound |
-| USB | USB CDC Serial is available through `print()` and Arduino CLI monitor |
-| BLE | PyPortal's ESP32 coprocessor is BLE-capable with suitable NINA firmware. ArduinoBLE is installed, but this runtime does not yet configure the coprocessor's BLE HCI mode or expose GATT services. Wi-Fi and BLE require separate coprocessor modes; this build uses Wi-Fi mode. |
+| Numbers / arrays / random | Signed 32-bit integers and single-precision floats; 1,000 typed array values per VM; pseudo-random range |
+| Wi-Fi | Credentials read from `/wifi.txt`; WiFiNINA connection, HTTP weather for Kolkata, NTP clock sync, and random JPEG downloads are available |
+| USB | USB CDC Serial is available through `print()` and Arduino CLI monitor. The `usb-flash-drive` app can expose the 8 MB QSPI volume as an exclusive USB Mass Storage drive; safely eject, delete `USBMODE.TXT`, and reset to exit drive mode. |
+| BLE | ArduinoBLE NINA SPI transport is enabled by the PyPortal build patch. ECL exposes BLE scanning and a Nordic UART Service peripheral. NINA firmware 3.0.1+ supports simultaneous Wi-Fi and BLE; verify the installed firmware on the board. Physical scanner/peripheral tests are pending. |
 | Threads | The ECL VM is single-threaded. `examples/cooperative_tasks.ecl` demonstrates interleaving short jobs in one loop; it is not parallel execution. TaskScheduler is installed for future native firmware modules. |
 | AES | Crypto library is installed for native modules; AES operations are not yet bound to ECL. |
 
-PNG uses streaming decode and a 320-pixel scanline buffer. The image decoder, Wi-Fi, and SD share the board's SPI resources; avoid overlapping calls. HTTPS, arbitrary native module loading, BLE GATT bindings, and true parallel ECL execution are not implemented. Installing a native library alone does not add new ECL functions.
+PNG uses streaming decode and a 320-pixel scanline buffer. The image decoder, Wi-Fi, BLE, and SD use the NINA or shared SPI resources; keep transfers short. TLS availability depends on NINA firmware and its certificates. Arbitrary native module loading and true parallel ECL execution are not implemented. Installing a native library alone does not add new ECL functions.
 
 ### Add an Arduino library
 
@@ -219,7 +231,7 @@ The sketch stages at most 24 KiB (24,576 bytes) of each complete `.ecb` file, in
 
 ## Important hardware notes
 
-Adafruit documents the PyPortal as ATSAMD51J20 + ESP32 coprocessor with Wi-Fi/BLE capability, microSD on SPI, and 8 MB QSPI flash. This runtime currently uses the ESP32 through WiFiNINA; BLE needs compatible coprocessor firmware and the BLE HCI transport. SD is used during app loads and writes. QSPI is only mounted if an existing FAT filesystem is present; firmware will not erase/format it. Touch uses the resistive panel and saved calibration values.
+Adafruit documents the PyPortal as ATSAMD51J20 + ESP32 coprocessor with Wi-Fi/BLE capability, microSD on SPI, and 8 MB QSPI flash. This runtime currently uses the ESP32 through WiFiNINA; BLE needs compatible coprocessor firmware and the BLE HCI transport. QSPI is only mounted if an existing FAT filesystem is present; firmware will not erase/format it. When `/flash/start.ecb` exists, apps boot from QSPI without requiring the SD card. Touch uses the resistive panel and saved calibration values.
 
 The VM stores executable bytecode in caller-provided memory and uses caller-provided verifier workspace. The PyPortal sketch statically reserves 24 KiB for file staging, 24 KiB for code, and 50 KiB for verifier workspace. The ATSAMD51 runs at 120 MHz and the PyPortal display is 320×240 with an 8-bit parallel interface; real ECL and drawing throughput depends on VM work and the drawing calls. `examples/performance.ecl` measures a 5,000-iteration ECL loop and 16 clear-and-circle frames on the board, reporting elapsed milliseconds and estimated rates over Serial. The measurements have not yet been collected on the device.
 
@@ -229,12 +241,11 @@ The VM stores executable bytecode in caller-provided memory and uses caller-prov
 - 4-byte little-endian code length
 - bytecode stream: 1-byte opcode plus fixed-width little-endian operands, with length-prefixed inline text for `screen_text`
 
-The VM has a 64-value operand stack, 64 integer variables, and a per-run instruction budget. `VM::load` verifies opcodes, operands, instruction boundaries, jump destinations, stack underflow/overflow and consistent stack depth across control-flow joins before copying code into caller-owned storage. Verification requires two bytes of caller-provided workspace per executable byte. This is a prototype sandbox, not a security boundary. Do not run untrusted bytecode.
+The VM has a 64-value operand stack, 64 typed variables, and a per-run instruction budget. `VM::load` verifies opcodes, operands, instruction boundaries, jump destinations, stack underflow/overflow and consistent stack depth across control-flow joins before copying code into caller-owned storage. Verification requires two bytes of caller-provided workspace per executable byte. This is a prototype sandbox, not a security boundary. Do not run untrusted bytecode.
 
 ## Next milestones
 
 1. Validate touch calibration, app switching, and animation frame timing on a physical PyPortal.
 2. Add non-blocking scheduler/timers so `wait()` does not monopolise the main loop.
-3. Add BLE HCI/GATT bindings, JPEG decoding, and AES APIs.
-4. Add non-blocking task scheduling for ECL applications.
+3. Add AES APIs and non-blocking task scheduling for ECL applications.
 4. Add bytecode versioning, checksums and atomic update/rollback.

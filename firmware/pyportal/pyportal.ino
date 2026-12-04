@@ -9,13 +9,17 @@
 #include <Adafruit_ADT7410.h>
 #include <WiFiNINA.h>
 #include <WiFiSSLClient.h>
+#include <ArduinoBLE.h>
+#include <JPEGDecoder.h>
 #include <Adafruit_ImageReader.h>
 #include <PNGdec.h>
 #include <Adafruit_SPIFlash.h>
 #include <qspi/Adafruit_FlashTransport_QSPI.h>
+#include <Adafruit_TinyUSB.h>
 #include <Wire.h>
 #include <math.h>
 #include <ctype.h>
+#include <strings.h>
 
 // PyPortal pinout: SD chip select is D32. The SD bus is shared with the ESP32.
 // This runtime reads the SD card only when launching or switching applications.
@@ -37,13 +41,29 @@ static Adafruit_NeoPixel pixels(1, 4, NEO_GRB + NEO_KHZ800);
 static Adafruit_ADT7410 temperatureSensor;
 static bool pixelsReady = false;
 static bool temperatureReady = false;
+static bool temperatureProbeDone = false;
 static bool eclSpiTransactionActive = false;
 static int eclSpiSelectedPin = -1;
 static int eclWifiScanCount = 0;
 static WiFiClient eclHttpClient;
-static WiFiSSLClient eclHttpsClient;
+static WiFiBearSSLClient eclHttpsClient;
+static uint32_t eclNtpUtc = 0;
+static uint32_t eclNtpSyncedAt = 0;
+static bool eclKeyboardVisible = false;
 static WiFiClient* eclActiveHttpClient = &eclHttpClient;
 static bool eclHttpSecure = false;
+static BLEService eclBleUartService("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
+static BLECharacteristic eclBleUartTx("6e400003-b5a3-f393-e0a9-e50e24dcca9e", BLENotify, 20);
+static BLECharacteristic eclBleUartRx("6e400002-b5a3-f393-e0a9-e50e24dcca9e", BLEWrite | BLEWriteWithoutResponse, 20);
+static bool eclBleStackReady = false;
+static bool eclBleServiceReady = false;
+static bool eclBleScanning = false;
+static uint8_t eclBleRxRing[128] = {};
+static uint8_t eclBleRxHead = 0;
+static uint8_t eclBleRxTail = 0;
+struct EclBleScanEntry { char address[18]; char name[20]; int rssi; bool used; };
+static EclBleScanEntry eclBleScanEntries[8] = {};
+static int eclBleScanCount = 0;
 static bool eclHttpActive = false;
 static bool eclWifiConnecting = false;
 static uint32_t eclWifiConnectStartedAt = 0;
@@ -56,14 +76,16 @@ static size_t eclHttpBodySize = 0;
 static char eclHttpHeaderTail[4] = {};
 static uint8_t eclHttpHeaderTailUsed = 0;
 static bool eclHttpInBody = false;
+static int eclLastImageError = 0;
 static int eclDisplayRotation = 0;
 static bool eclHomeButtonDrawn = false;
 static bool eclCurrentIsLauncher = true;
 static bool eclUiButtonWasDown = false;
 struct EclUiButtonCache { int x, y, w, h; char label[32]; bool valid; };
-struct EclUiSliderCache { int x, y, w, value; bool valid; };
+struct EclUiSliderCache { int x, y, w, value; bool valid; bool dirty; };
 static EclUiButtonCache eclUiButtons[12] = {};
 static EclUiSliderCache eclUiSliders[8] = {};
+static int eclActiveSlider = -1;
 static char wifiSsid[64] = {};
 static char wifiPassword[64] = {};
 static int32_t lastHttpStatus = -1;
@@ -78,6 +100,11 @@ static uint32_t touchOverlayPollAt = 0;
 static bool touchCandidatePressed = false;
 static bool touchStablePressed = false;
 static uint32_t touchCandidateSince = 0;
+static bool touchJustPressedEvent = false;
+static bool touchReleasedEvent = false;
+static bool touchIsDragging = false;
+static int touchDownX = -1;
+static int touchDownY = -1;
 static bool touchCalibrationMode = false;
 static int lastKeyboardTouchX = -1;
 static int lastKeyboardTouchY = -1;
@@ -96,17 +123,41 @@ static int touchCenterRawY = 501;
 static bool touchCenterPointValid = false;
 static bool touchCornerMapValid = false;
 static constexpr char START_PATH[] = "/start.ecb";
+static constexpr char FLASH_START_PATH[] = "/flash/start.ecb";
 static constexpr char LEGACY_APP_PATH[] = "/APP.ECB";
 static constexpr char APPS_DIR[] = "/apps";
 static constexpr size_t APP_NAME_CAPACITY = 1021; // Up to 255 UTF-16 chars encoded as UTF-8 plus NUL.
 static constexpr size_t APP_PATH_CAPACITY = 1027; // "/apps/" + maximum UTF-8 filename + NUL.
 static constexpr int APP_FOLDER_CAPACITY = 128;
 static constexpr uint8_t APP_FOLDER_MAX_DEPTH = 10;
+// Keep launcher strings in stable, bounded storage instead of hundreds of
+// small heap allocations. Apps run for long periods and use the same heap for
+// libraries, networking, and file I/O; the launcher index must outlive them.
+static constexpr size_t APP_INDEX_TEXT_POOL_SIZE = 4 * 1024;
+static char appIndexTextPool[APP_INDEX_TEXT_POOL_SIZE];
+static size_t appIndexTextPoolUsed = 0;
+// Reused by the recursive directory walks. Each name is copied into a child
+// path or app entry before descending, so keeping one large filename buffer
+// avoids several kilobytes of nested stack use on the SAMD51.
+static char appTraversalName[APP_NAME_CAPACITY];
 static SdFat32 sd;
 static Adafruit_FlashTransport_QSPI flashTransport;
 static Adafruit_SPIFlash qspiFlash(&flashTransport);
 static FatVolume qspiVolume;
+static Adafruit_ImageReader qspiImageReader(qspiVolume);
 static bool qspiReady = false;
+static bool qspiPrimaryApps = false;
+static bool sdReady = false;
+static Adafruit_USBD_MSC qspiUsbMsc;
+static bool qspiUsbMassStorageMode = false;
+static constexpr char QSPI_USB_MODE_FILE[] = "/USBMODE.TXT";
+static int32_t qspiMscRead(uint32_t lba, void* buffer, uint32_t size) {
+  return qspiFlash.readBlocks(lba, static_cast<uint8_t*>(buffer), size / 512) ? static_cast<int32_t>(size) : -1;
+}
+static int32_t qspiMscWrite(uint32_t lba, uint8_t* buffer, uint32_t size) {
+  return qspiFlash.writeBlocks(lba, buffer, size / 512) ? static_cast<int32_t>(size) : -1;
+}
+static void qspiMscFlush() { qspiFlash.syncBlocks(); }
 static Adafruit_ImageReader imageReader(*sd.vol());
 static PNG pngDecoder;
 static File32 pngFile;
@@ -128,6 +179,13 @@ static bool appIndexReady = false;
 static AppFolderEntry* appFolders = nullptr;
 static int appFolderCount = 0;
 static int launcherState[2] = {0, 0};
+
+static char* allocateAppIndexText(size_t length) {
+  if (length >= APP_INDEX_TEXT_POOL_SIZE - appIndexTextPoolUsed) return nullptr;
+  char* result = appIndexTextPool + appIndexTextPoolUsed;
+  appIndexTextPoolUsed += length + 1;
+  return result;
+}
 
 static bool loadApp(const char* path) {
   File32 file;
@@ -192,28 +250,36 @@ static int countAppsIn(FatVolume* volume, const char* path) {
 }
 static int countAppsTree(FatVolume* volume, const char* path, uint8_t depth) {
   if (depth > APP_FOLDER_MAX_DEPTH) return 0;
+  Serial.print("ECL index: count "); Serial.println(path);
   File32 directory;
   if (!directory.open(volume, path, O_RDONLY) || !directory.isDir()) return 0;
   File32 entry;
   int count = 0;
   while (entry.openNext(&directory, O_RDONLY)) {
-    char name[APP_NAME_CAPACITY];
-    const bool named = !entry.isHidden() && entry.getName(name, sizeof(name));
-    if (named && entry.isFile() && hasEcbExtension(name)) ++count;
-    else if (named && entry.isDir() && depth < APP_FOLDER_MAX_DEPTH) {
-      char childPath[APP_PATH_CAPACITY];
-      const int length = snprintf(childPath, sizeof(childPath), "%s/%s", path, name);
-      if (length > 0 && static_cast<size_t>(length) < sizeof(childPath))
-        count += countAppsTree(volume, childPath, depth + 1);
+    const bool named = !entry.isHidden() && entry.getName(appTraversalName, sizeof(appTraversalName));
+    const bool isApp = named && entry.isFile() && hasEcbExtension(appTraversalName);
+    const bool isChild = named && entry.isDir() && depth < APP_FOLDER_MAX_DEPTH;
+    char* childPath = nullptr;
+    if (isChild) {
+      const size_t pathLength = strlen(path), nameLength = strlen(appTraversalName);
+      childPath = static_cast<char*>(malloc(pathLength + nameLength + 2));
+      if (childPath) snprintf(childPath, pathLength + nameLength + 2, "%s/%s", path, appTraversalName);
     }
     entry.close();
+    if (isApp) ++count;
+    // Close the child handle before opening another directory. SdFat's FAT
+    // volume shares directory state; recursive openNext calls can invalidate
+    // the parent's iterator on some card/firmware combinations.
+    if (isChild && childPath) count += countAppsTree(volume, childPath, depth + 1);
+    free(childPath);
   }
   directory.close();
   return count;
 }
 static int countApps() {
   if (appIndexReady) return appIndexCount;
-  return countAppsTree(sd.vol(), APPS_DIR, 0) + (qspiReady ? countAppsTree(&qspiVolume, "/apps", 0) : 0);
+  const int sdCount = sdReady && !qspiPrimaryApps ? countAppsTree(sd.vol(), APPS_DIR, 0) : 0;
+  return sdCount + (qspiReady ? countAppsTree(&qspiVolume, "/apps", 0) : 0);
 }
 
 static int compareAppNames(const char* left, const char* right) {
@@ -237,9 +303,9 @@ static int compareAppIndexEntries(const void* left, const void* right) {
 static bool addAppFolder(const char* name, const char* path, bool isFlash, int parent, int& folderId) {
   if (!appFolders || appFolderCount >= APP_FOLDER_CAPACITY) return false;
   const size_t nameLength = strlen(name), pathLength = strlen(path);
-  char* nameCopy = static_cast<char*>(malloc(nameLength + 1));
-  char* pathCopy = static_cast<char*>(malloc(pathLength + 1));
-  if (!nameCopy || !pathCopy) { free(nameCopy); free(pathCopy); return false; }
+  char* nameCopy = allocateAppIndexText(nameLength);
+  char* pathCopy = allocateAppIndexText(pathLength);
+  if (!nameCopy || !pathCopy) return false;
   memcpy(nameCopy, name, nameLength + 1);
   memcpy(pathCopy, path, pathLength + 1);
   folderId = appFolderCount++;
@@ -250,59 +316,98 @@ static bool addAppFolder(const char* name, const char* path, bool isFlash, int p
 static bool appendAppIndexFrom(FatVolume* volume, const char* path, bool isFlash, int parentFolder,
                                uint8_t depth, int capacity) {
   if (depth > APP_FOLDER_MAX_DEPTH) return true;
+  Serial.print("ECL index: append folder "); Serial.println(path); Serial.flush();
   File32 directory;
   const bool opened = directory.open(volume, path, O_RDONLY);
-  if (!opened || !directory.isDir()) return true;
+  if (!opened || !directory.isDir()) {
+    Serial.print("ECL index: cannot open folder "); Serial.println(path); Serial.flush();
+    return true;
+  }
   bool ok = true;
   File32 entry;
-  while (ok && entry.openNext(&directory, O_RDONLY)) {
-    char candidate[APP_NAME_CAPACITY];
-    const bool named = !entry.isHidden() && entry.getName(candidate, sizeof(candidate));
-    const bool isApp = named && entry.isFile() && hasEcbExtension(candidate);
+  int entryNumber = 0;
+  while (ok) {
+    if (!entry.openNext(&directory, O_RDONLY)) break;
+    ++entryNumber;
+    const bool named = !entry.isHidden() && entry.getName(appTraversalName, sizeof(appTraversalName));
+    const bool isApp = named && entry.isFile() && hasEcbExtension(appTraversalName);
+    const bool isChild = named && entry.isDir() && depth < APP_FOLDER_MAX_DEPTH;
+    char* childPath = nullptr;
+    if (isChild) {
+      const size_t pathLength = strlen(path), nameLength = strlen(appTraversalName);
+      childPath = static_cast<char*>(malloc(pathLength + nameLength + 2));
+      if (childPath) snprintf(childPath, pathLength + nameLength + 2, "%s/%s", path, appTraversalName);
+    }
     if (isApp) {
       if (appIndexCount >= capacity) { ok = false; }
       else {
-        const size_t length = strlen(candidate);
-        char* copy = static_cast<char*>(malloc(length + 1));
-        if (!copy) ok = false;
+        const size_t length = strlen(appTraversalName);
+          char* copy = allocateAppIndexText(length);
+          if (!copy) ok = false;
         else {
-          memcpy(copy, candidate, length + 1);
+          memcpy(copy, appTraversalName, length + 1);
           appIndex[appIndexCount++] = {copy, isFlash, parentFolder};
+          if ((appIndexCount % 10) == 0 || appIndexCount == capacity) {
+            Serial.print("ECL index: added "); Serial.print(appIndexCount);
+            Serial.print("/"); Serial.println(capacity); Serial.flush();
+          }
         }
       }
-    } else if (named && entry.isDir() && depth < APP_FOLDER_MAX_DEPTH) {
-      char childPath[APP_PATH_CAPACITY];
-      const int length = snprintf(childPath, sizeof(childPath), "%s/%s", path, candidate);
-      int childFolder = -1;
-      if (length <= 0 || static_cast<size_t>(length) >= sizeof(childPath) ||
-          !addAppFolder(candidate, childPath, isFlash, parentFolder, childFolder)) ok = false;
-      else ok = appendAppIndexFrom(volume, childPath, isFlash, childFolder, depth + 1, capacity);
     }
     entry.close();
+    if (ok && isChild) {
+      int childFolder = -1;
+      if (!childPath ||
+          !addAppFolder(appTraversalName, childPath, isFlash, parentFolder, childFolder)) {
+        Serial.print("ECL index: folder allocation failed at "); Serial.println(childPath); Serial.flush();
+        ok = false;
+      }
+      else ok = appendAppIndexFrom(volume, childPath, isFlash, childFolder, depth + 1, capacity);
+    }
+    free(childPath);
   }
   directory.close();
+  Serial.print("ECL index: finished folder "); Serial.print(path);
+  Serial.print(" entries "); Serial.print(entryNumber);
+  Serial.print(" indexed "); Serial.println(appIndexCount); Serial.flush();
   return ok;
 }
 
 static void buildAppIndex() {
+  appIndexTextPoolUsed = 0;
   appFolders = static_cast<AppFolderEntry*>(calloc(APP_FOLDER_CAPACITY, sizeof(AppFolderEntry)));
   appFolderCount = 0;
   if (appFolders) {
     appFolders[0] = {nullptr, nullptr, false, -1}; // Virtual root merges SD and QSPI app trees.
     appFolderCount = 1;
   }
-  const int total = countAppsTree(sd.vol(), APPS_DIR, 0) + (qspiReady ? countAppsTree(&qspiVolume, "/apps", 0) : 0);
+  if (qspiPrimaryApps) Serial.println("ECL index: QSPI is primary; skipping SD app scan");
+  else Serial.println("ECL index: scanning SD /apps");
+  Serial.flush();
+  const int sdTotal = sdReady && !qspiPrimaryApps ? countAppsTree(sd.vol(), APPS_DIR, 0) : 0;
+  Serial.print("ECL index: SD count "); Serial.println(sdTotal); Serial.flush();
+  int qspiTotal = 0;
+  if (qspiReady) {
+    Serial.println("ECL index: scanning QSPI /apps"); Serial.flush();
+    qspiTotal = countAppsTree(&qspiVolume, "/apps", 0);
+    Serial.print("ECL index: QSPI count "); Serial.println(qspiTotal); Serial.flush();
+  }
+  const int total = sdTotal + qspiTotal;
   appIndex = total ? static_cast<AppIndexEntry*>(calloc(static_cast<size_t>(total), sizeof(AppIndexEntry))) : nullptr;
   appIndexCount = 0;
   if (total && !appIndex) { appIndexReady = false; return; }
-  bool ok = appFolders && appendAppIndexFrom(sd.vol(), APPS_DIR, false, 0, 0, total);
-  if (ok && qspiReady) ok = appendAppIndexFrom(&qspiVolume, "/apps", true, 0, 0, total);
+  Serial.println("ECL index: building SD app entries"); Serial.flush();
+  bool ok = appFolders && (qspiPrimaryApps ||
+      appendAppIndexFrom(sd.vol(), APPS_DIR, false, 0, 0, total));
+  if (ok && qspiReady) {
+    Serial.println("ECL index: building QSPI app entries"); Serial.flush();
+    ok = appendAppIndexFrom(&qspiVolume, "/apps", true, 0, 0, total);
+  }
   if (!ok || appIndexCount != total) {
-    for (int i = 0; i < appIndexCount; ++i) free(appIndex[i].name);
     free(appIndex);
     appIndex = nullptr;
-    for (int i = 1; i < appFolderCount; ++i) { free(appFolders[i].name); free(appFolders[i].path); }
     free(appFolders); appFolders = nullptr; appFolderCount = 0;
+    appIndexTextPoolUsed = 0;
     appIndexCount = 0;
     appIndexReady = false;
     Serial.println("ECL: app name index allocation failed; using card directory order");
@@ -346,7 +451,7 @@ static bool getAppName(int index, char* name, size_t capacity, bool* isFlash = n
     if (isFlash) *isFlash = appIndex[index].isFlash;
     return true;
   }
-  const int sdCount = countAppsIn(sd.vol(), APPS_DIR);
+  const int sdCount = sdReady && !qspiPrimaryApps ? countAppsIn(sd.vol(), APPS_DIR) : 0;
   if (index < sdCount) return getAppNameIn(sd.vol(), APPS_DIR, index, name, capacity, false, isFlash);
   return qspiReady && getAppNameIn(&qspiVolume, "/apps", index - sdCount, name, capacity, true, isFlash);
 }
@@ -367,6 +472,21 @@ static bool getAppPath(int index, char* path, size_t capacity) {
   const int written = isFlash ? snprintf(path, capacity, "/flash/apps/%s", name)
                               : snprintf(path, capacity, "/apps/%s", name);
   return written > 0 && static_cast<size_t>(written) < capacity;
+}
+
+static bool isValidAppPath(const char* path, size_t capacity) {
+  if (!path || capacity < 2) return false;
+  const size_t length = strnlen(path, capacity);
+  if (length == 0 || length >= capacity || path[0] != '/') return false;
+  const bool allowed = strcmp(path, START_PATH) == 0 || strcmp(path, FLASH_START_PATH) == 0 ||
+      strcmp(path, LEGACY_APP_PATH) == 0 ||
+      strncmp(path, "/apps/", 6) == 0 || strncmp(path, "/flash/apps/", 12) == 0;
+  if (!allowed) return false;
+  for (size_t i = 0; i < length; ++i) {
+    const unsigned char c = static_cast<unsigned char>(path[i]);
+    if (c < 0x20 || c == 0x7f) return false;
+  }
+  return true;
 }
 
 static int appFolderChildCount(int parent) {
@@ -417,7 +537,9 @@ static bool appPathInFolder(int folder, int index, char* path, size_t capacity) 
 
 static void loadLauncherState() {
   File32 file;
-  if (!file.open(sd.vol(), "/launcher.state", O_RDONLY)) return;
+  const bool opened = qspiPrimaryApps ? file.open(&qspiVolume, "launcher.state", O_RDONLY)
+                                      : (sdReady && file.open(sd.vol(), "/launcher.state", O_RDONLY));
+  if (!opened) return;
   char line[40];
   size_t used = 0;
   auto parseLine = [&](char* value) {
@@ -445,8 +567,11 @@ static void saveLauncherState(int slot, int value) {
   const int length = snprintf(data, sizeof(data), "folder=%d\npage=%d\n", launcherState[0], launcherState[1]);
   if (length <= 0 || static_cast<size_t>(length) >= sizeof(data)) return;
   File32 file;
-  if (!file.open(sd.vol(), "/launcher.state", O_WRONLY | O_CREAT | O_TRUNC)) return;
+  const bool opened = qspiPrimaryApps ? file.open(&qspiVolume, "launcher.state", O_WRONLY | O_CREAT | O_TRUNC)
+                                      : (sdReady && file.open(sd.vol(), "/launcher.state", O_WRONLY | O_CREAT | O_TRUNC));
+  if (!opened) return;
   file.write(data, static_cast<size_t>(length));
+  file.sync();
   file.close();
 }
 
@@ -463,7 +588,9 @@ static bool loadTouchCalibration(bool logStatus = false) {
   int cornerX[4] = {newXLeft, newXRight, newXLeft, newXRight};
   int cornerY[4] = {newYTop, newYTop, newYBottom, newYBottom};
   File32 file;
-  if (!file.open(sd.vol(), "/calibration.txt", O_RDONLY)) {
+  const bool opened = qspiPrimaryApps ? file.open(&qspiVolume, "calibration.txt", O_RDONLY)
+                                     : (sdReady && file.open(sd.vol(), "/calibration.txt", O_RDONLY));
+  if (!opened) {
     touchRawXLeft = newXLeft; touchRawXRight = newXRight;
     touchRawXMiddle = newXMiddle;
     touchRawYTop = newYTop; touchRawYBottom = newYBottom;
@@ -672,10 +799,19 @@ static bool readTouch() {
   }
   if (touchCandidatePressed != touchStablePressed && now - touchCandidateSince >= 40) {
     touchStablePressed = touchCandidatePressed;
-    if (!touchStablePressed) {
+    if (touchStablePressed) {
+      touchJustPressedEvent = true;
+      touchDownX = lastTouchX;
+      touchDownY = lastTouchY;
+      touchIsDragging = false;
+    } else {
+      touchReleasedEvent = true;
+      touchIsDragging = false;
       lastTouchX = lastTouchY = lastRawTouchX = lastRawTouchY = -1;
     }
   }
+  if (touchStablePressed && !touchIsDragging &&
+      (abs(lastTouchX - touchDownX) + abs(lastTouchY - touchDownY) >= 8)) touchIsDragging = true;
   return touchStablePressed;
 }
 
@@ -704,7 +840,7 @@ static void serviceRuntime() {
   if (!eclHomeButtonDrawn) drawAppHomeButton();
   if (!touchStablePressed) eclUiButtonWasDown = false;
   if (!eclCurrentIsLauncher && touchStablePressed && lastTouchX >= display.width() - 56 && lastTouchY <= 27) {
-    strncpy(nextAppPath, START_PATH, sizeof(nextAppPath) - 1);
+    strncpy(nextAppPath, qspiPrimaryApps ? FLASH_START_PATH : START_PATH, sizeof(nextAppPath) - 1);
     nextAppPath[sizeof(nextAppPath) - 1] = '\0';
     appSwitchRequested = true;
   }
@@ -734,6 +870,16 @@ static bool drawOrReadUiButton(int x, int y, int w, int h, const char* label) {
   return hit;
 }
 
+static void invalidateUiSliders(int x, int y, int w, int h) {
+  if (w <= 0 || h <= 0) return;
+  const int right = x + w;
+  const int bottom = y + h;
+  for (auto& slider : eclUiSliders) {
+    if (slider.valid && x < slider.x + slider.w + 4 && right > slider.x - 4 &&
+        y < slider.y + 12 && bottom > slider.y - 4) slider.dirty = true;
+  }
+}
+
 static int drawOrReadUiSlider(int x, int y, int w, int value) {
   value = constrain(value, 0, 1000);
   if (w < 20) return value;
@@ -743,14 +889,18 @@ static int drawOrReadUiSlider(int x, int y, int w, int value) {
     if (slot < 0 && !eclUiSliders[i].valid) slot = i;
   }
   refreshTouchOverlay();
-  if (touchStablePressed && lastTouchY >= y - 10 && lastTouchY <= y + 18 && lastTouchX >= x && lastTouchX <= x + w)
-    value = constrain((lastTouchX - x) * 1000 / w, 0, 1000);
-  if (slot >= 0 && (!eclUiSliders[slot].valid || eclUiSliders[slot].value != value)) {
+  if (!touchStablePressed) eclActiveSlider = -1;
+  if (slot >= 0 && touchStablePressed && eclActiveSlider < 0 &&
+      touchDownX >= x - 6 && touchDownX <= x + w + 6 && touchDownY >= y - 6 && touchDownY <= y + 14)
+    eclActiveSlider = slot;
+  if (slot >= 0 && touchStablePressed && eclActiveSlider == slot)
+    value = constrain((constrain(lastTouchX, x, x + w) - x) * 1000 / w, 0, 1000);
+  if (slot >= 0 && (!eclUiSliders[slot].valid || eclUiSliders[slot].dirty || eclUiSliders[slot].value != value)) {
     EclUiSliderCache& item = eclUiSliders[slot];
-    item.x=x; item.y=y; item.w=w; item.value=value; item.valid=true;
+    item.x=x; item.y=y; item.w=w; item.value=value; item.valid=true; item.dirty=false;
     display.fillRect(x, y, w, 8, 0x4208);
     display.fillRect(x, y, value * w / 1000, 8, ILI9341_CYAN);
-    display.fillCircle(x + value * w / 1000, y + 4, 6, ILI9341_WHITE);
+    display.fillCircle(x + value * w / 1000, y + 4, 3, ILI9341_WHITE);
   }
   return value;
 }
@@ -766,12 +916,27 @@ static void drawKeyboard() {
       display.fillRoundRect(x, y, keyWidth - 2, 30, 3, 0x4208);
       display.drawRoundRect(x, y, keyWidth - 2, 30, 3, ILI9341_WHITE);
       display.setCursor(x + keyWidth / 2 - 3, y + 11);
-      display.print(rows[row][col]);
+      if (row == 2 && col == 7) display.print("BS");
+      else if (row == 2 && col == 8) display.print("OK");
+      else if (row == 2 && col == 9) display.print("EN");
+      else display.print(rows[row][col]);
     }
   }
 }
 
+static void toggleKeyboard() {
+  eclKeyboardVisible = !eclKeyboardVisible;
+  if (eclKeyboardVisible) {
+    drawKeyboard();
+  } else {
+    display.fillRect(0, display.height() - 102, display.width(), 102, ILI9341_BLACK);
+    eclHomeButtonDrawn = false;
+    drawAppHomeButton();
+  }
+}
+
 static int readKeyboardKey() {
+  if (!eclKeyboardVisible) return -1;
   static bool wasDown = false;
   const bool down = touchStablePressed;
   if (!down) { wasDown = false; return -1; }
@@ -784,9 +949,158 @@ static int readKeyboardKey() {
   static const char rows[] = "QWERTYUIOPASDFGHJKL ZXCVBNM<-=";
   const char key = rows[row * 10 + col];
   if (key == '<') return 8;
+  if (key == '-') return 27;
   if (key == '=') return 13;
   if (key == ' ') return 32;
   return static_cast<unsigned char>(key);
+}
+
+static bool syncNtpClock() {
+  if (WiFi.status() != WL_CONNECTED) return false;
+  const uint32_t now = static_cast<uint32_t>(WiFi.getTime());
+  if (now < 1700000000UL) return false;
+  eclNtpUtc = now;
+  eclNtpSyncedAt = millis();
+  return true;
+}
+
+static int32_t kolkataEpoch() {
+  if (!eclNtpUtc) return -1;
+  return static_cast<int32_t>(eclNtpUtc + (millis() - eclNtpSyncedAt) / 1000UL + 19800UL);
+}
+
+static bool fetchWebJpeg(const char* requestedHost, const char* requestedPath) {
+  eclLastImageError = 0;
+  if (WiFi.status() != WL_CONNECTED) { eclLastImageError = 1; Serial.println("ECL HTTPS: Wi-Fi is not connected"); return false; }
+  if (!requestedHost || !requestedPath || !requestedHost[0] || requestedHost[0] == '/' ||
+      strchr(requestedHost, '\r') || strchr(requestedHost, '\n') ||
+      strchr(requestedPath, '\r') || strchr(requestedPath, '\n')) {
+    eclLastImageError = 3;
+    return false;
+  }
+  char host[96], path[448];
+  if (strlen(requestedHost) >= sizeof(host) || strlen(requestedPath) >= sizeof(path)) {
+    eclLastImageError = 3;
+    return false;
+  }
+  strcpy(host, requestedHost);
+  strcpy(path, requestedPath);
+  if (path[0] != '/') { eclLastImageError = 3; return false; }
+  Serial.print("ECL HTTPS: image requested by app: https://"); Serial.print(host); Serial.println(path);
+  Serial.print("ECL HTTPS: NINA firmware "); Serial.println(WiFi.firmwareVersion());
+  Serial.print("ECL HTTPS: module time "); Serial.println(WiFi.getTime());
+  uint32_t received = 0;
+  int status = 0;
+  bool downloaded = false;
+  for (uint8_t redirect = 0; redirect <= 3 && !downloaded; ++redirect) {
+    WiFiBearSSLClient client;
+    client.setTimeout(7000);
+    client.setConnectionTimeout(7000);
+    Serial.print("ECL HTTPS: connecting to "); Serial.println(host);
+    if (!client.connect(host, 443)) {
+      serviceRuntime();
+      eclLastImageError = 2;
+      Serial.print("ECL HTTPS: TLS connect failed; error code "); Serial.println(client.errorCode());
+      client.stop();
+      if (appSwitchRequested) eclLastImageError = 7;
+      return false;
+    }
+    serviceRuntime();
+    if (appSwitchRequested) { client.stop(); eclLastImageError = 7; return false; }
+    client.print("GET "); client.print(path); client.println(" HTTP/1.0");
+    client.print("Host: "); client.println(host);
+    client.println("User-Agent: ECL-PyPortal/1.0");
+    client.println("Accept: image/jpeg");
+    client.println("Accept-Encoding: identity");
+    client.println("Connection: close"); client.println();
+    uint32_t started = millis();
+    bool headersDone = false;
+    char line[512] = {};
+    char location[448] = {};
+    size_t lineLength = 0;
+    received = 0;
+    status = 0;
+    while (millis() - started < 12000 && !appSwitchRequested && received < sizeof(bytecode)) {
+      serviceRuntime();
+      while (client.available()) {
+        const int value = client.read();
+        if (value < 0) break;
+        if (headersDone) {
+          bytecode[received++] = static_cast<uint8_t>(value);
+        } else if (value == '\n') {
+          line[lineLength] = '\0';
+          if (lineLength && line[lineLength - 1] == '\r') line[--lineLength] = '\0';
+          if (status == 0) {
+            if (sscanf(line, "HTTP/%*s %d", &status) != 1) status = -1;
+          } else if (lineLength == 0) {
+            headersDone = true;
+          } else if ((strncasecmp(line, "Location:", 9) == 0) && lineLength > 9) {
+            const char* valueStart = line + 9;
+            while (*valueStart == ' ' || *valueStart == '\t') ++valueStart;
+            strncpy(location, valueStart, sizeof(location) - 1);
+          }
+          lineLength = 0;
+          line[0] = '\0';
+        } else if (lineLength + 1 < sizeof(line)) {
+          line[lineLength++] = static_cast<char>(value);
+        }
+      }
+      if (!client.connected() && !client.available()) break;
+      delay(2);
+    }
+    client.stop();
+    if (appSwitchRequested) { eclLastImageError = 7; return false; }
+    if (status == 200) {
+      downloaded = true;
+      break;
+    }
+    const bool isRedirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    if (!isRedirect || !location[0] || redirect == 3) {
+      eclLastImageError = status == 0 ? 3 : 4;
+      Serial.print("ECL HTTPS: image HTTP status "); Serial.println(status);
+      return false;
+    }
+    if (strncmp(location, "https://", 8) != 0) {
+      eclLastImageError = 4;
+      Serial.println("ECL HTTPS: only HTTPS image redirects are accepted");
+      return false;
+    }
+    const char* target = location + 8;
+    const char* slash = strchr(target, '/');
+    const size_t hostLength = slash ? static_cast<size_t>(slash - target) : strlen(target);
+    if (!hostLength || hostLength >= sizeof(host) || (slash && strlen(slash) >= sizeof(path))) {
+      eclLastImageError = 4;
+      return false;
+    }
+    memcpy(host, target, hostLength); host[hostLength] = '\0';
+    if (slash) strcpy(path, slash); else strcpy(path, "/");
+    Serial.print("ECL HTTPS: following app request redirect to "); Serial.println(host);
+  }
+  if (!downloaded) { eclLastImageError = 3; return false; }
+  if (received >= sizeof(bytecode)) { eclLastImageError = 5; Serial.println("ECL HTTPS: JPEG exceeded the 24 KiB buffer"); return false; }
+  if (received < 4 || bytecode[0] != 0xff || bytecode[1] != 0xd8) {
+    eclLastImageError = 6;
+    Serial.print("ECL HTTPS: response was not a JPEG; body bytes="); Serial.println(received);
+    return false;
+  }
+  if (JpegDec.decodeArray(bytecode, received) != 1) {
+    eclLastImageError = 7;
+    Serial.print("ECL HTTPS: JPEG decoder rejected "); Serial.print(received); Serial.println(" bytes");
+    return false;
+  }
+  while (JpegDec.read()) {
+    const int x = JpegDec.MCUx * JpegDec.MCUWidth;
+    const int y = 42 + JpegDec.MCUy * JpegDec.MCUHeight;
+    if (x < 240 && y < display.height()) {
+      const int w = min(JpegDec.MCUWidth, JpegDec.width - x);
+      const int h = min(JpegDec.MCUHeight, display.height() - y);
+      if (w > 0 && h > 0) display.drawRGBBitmap(x, y, JpegDec.pImage, w, h);
+    }
+    serviceRuntime();
+    if (appSwitchRequested) { JpegDec.abort(); return false; }
+  }
+  refreshTouchOverlay();
+  return true;
 }
 
 static void drawClippedLine(int x0, int y0, int x1, int y1, uint16_t color) {
@@ -843,10 +1157,13 @@ static void drawClippedCircle(int x, int y, int radius, uint16_t color) {
 
 static bool writeSdText(const char* path, const char* text, int32_t number, bool isNumber, bool append) {
   if (!path || path[0] != '/' || strcmp(path, "/") == 0 || strstr(path, "..") || strchr(path, '\\')) return false;
-  const uint8_t flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+  const oflag_t flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
   File32 file;
-  const bool fromFlash = strncmp(path, "/flash/", 7) == 0;
-  const bool opened = fromFlash ? (qspiReady && file.open(&qspiVolume, path + 7, flags)) : file.open(sd.vol(), path, flags);
+  const bool explicitFlash = strncmp(path, "/flash/", 7) == 0;
+  const bool fromFlash = explicitFlash || qspiPrimaryApps;
+  const char* volumePath = explicitFlash ? path + 7 : path + 1;
+  const bool opened = fromFlash ? (qspiReady && file.open(&qspiVolume, volumePath, flags))
+                                : (sdReady && file.open(sd.vol(), path, flags));
   if (!opened) {
     Serial.print("ECL file open failed: "); Serial.println(path);
     Serial.println("Check card write protection and free space.");
@@ -878,8 +1195,10 @@ static bool writeSdText(const char* path, const char* text, int32_t number, bool
 }
 static bool openDataFile(File32& file, const char* path, uint8_t flags) {
   if (!path || path[0] != '/' || strstr(path, "..") || strchr(path, '\\')) return false;
-  if (strncmp(path, "/flash/", 7) == 0) return qspiReady && file.open(&qspiVolume, path + 7, flags);
-  return file.open(sd.vol(), path, flags);
+  const bool explicitFlash = strncmp(path, "/flash/", 7) == 0;
+  if (explicitFlash || qspiPrimaryApps)
+    return qspiReady && file.open(&qspiVolume, explicitFlash ? path + 7 : path + 1, flags);
+  return sdReady && file.open(sd.vol(), path, flags);
 }
 static int32_t dataFileSize(const char* path) {
   File32 file;
@@ -900,7 +1219,9 @@ static int32_t dataFileReadByte(const char* path, int32_t index) {
 
 static bool loadWifiCredentials() {
   File32 file;
-  if (!file.open(sd.vol(), "/wifi.txt", O_RDONLY)) return false;
+  const bool opened = qspiPrimaryApps ? file.open(&qspiVolume, "wifi.txt", O_RDONLY)
+                                     : (sdReady && file.open(sd.vol(), "/wifi.txt", O_RDONLY));
+  if (!opened) return false;
   char line[128];
   size_t used = 0;
   while (file.available()) {
@@ -939,19 +1260,12 @@ static bool connectWifiFromFile() {
   return true; // Connection completes while the ECL app keeps servicing input.
 }
 
-static bool httpGetStats(const char* host, const char* path, bool secure = false) {
+static bool startHttpRequest(const char* method, const char* host, const char* path,
+                             const char* body, bool secure) {
   if (eclHttpActive) eclActiveHttpClient->stop();
+  eclHttpActive = false;
   lastHttpStatus = -1;
   lastHttpBytes = 0;
-  if (WiFi.status() != WL_CONNECTED || !host || !path || strchr(host, '\r') || strchr(host, '\n') ||
-      strchr(path, '\r') || strchr(path, '\n')) return false;
-  eclHttpSecure = secure;
-  eclActiveHttpClient = secure ? static_cast<WiFiClient*>(&eclHttpsClient) : &eclHttpClient;
-  if (!eclActiveHttpClient->connect(host, secure ? 443 : 80)) return false;
-  eclActiveHttpClient->print("GET "); eclActiveHttpClient->print(path); eclActiveHttpClient->println(" HTTP/1.0");
-  eclActiveHttpClient->print("Host: "); eclActiveHttpClient->println(host);
-  eclActiveHttpClient->println("Connection: close"); eclActiveHttpClient->println();
-  eclHttpStartedAt = millis();
   eclHttpFirstLine = true;
   eclHttpStatusLength = 0;
   eclHttpStatusLine[0] = '\0';
@@ -959,8 +1273,110 @@ static bool httpGetStats(const char* host, const char* path, bool secure = false
   eclHttpBody[0] = '\0';
   eclHttpHeaderTailUsed = 0;
   eclHttpInBody = false;
+  if (WiFi.status() != WL_CONNECTED || !host || !path || strchr(host, '\r') || strchr(host, '\n') ||
+      strchr(path, '\r') || strchr(path, '\n') || !method ||
+      (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0) ||
+      (body && (strlen(body) > 254 || strchr(body, '\r') || strchr(body, '\n')))) return false;
+  eclHttpSecure = secure;
+  eclActiveHttpClient = secure ? static_cast<WiFiClient*>(&eclHttpsClient) : &eclHttpClient;
+  if (secure) {
+    eclHttpsClient.setTimeout(7000);
+    eclHttpsClient.setConnectionTimeout(7000);
+  } else eclHttpClient.setTimeout(7000);
+  if (!eclActiveHttpClient->connect(host, secure ? 443 : 80)) return false;
+  eclActiveHttpClient->print(method); eclActiveHttpClient->print(" "); eclActiveHttpClient->print(path); eclActiveHttpClient->println(" HTTP/1.0");
+  eclActiveHttpClient->print("Host: "); eclActiveHttpClient->println(host);
+  if (body) {
+    eclActiveHttpClient->println("Content-Type: application/json");
+    eclActiveHttpClient->print("Content-Length: "); eclActiveHttpClient->println(strlen(body));
+  }
+  eclActiveHttpClient->println("Connection: close"); eclActiveHttpClient->println();
+  if (body && *body) eclActiveHttpClient->print(body);
+  eclHttpStartedAt = millis();
   eclHttpActive = true;
   return true;
+}
+
+static bool httpGetStats(const char* host, const char* path, bool secure = false) {
+  return startHttpRequest("GET", host, path, nullptr, secure);
+}
+
+static const char* jsonValueForKey(const char* key) {
+  if (!key || !key[0]) return nullptr;
+  char token[256];
+  const int written = snprintf(token, sizeof(token), "\"%s\"", key);
+  if (written <= 0 || static_cast<size_t>(written) >= sizeof(token)) return nullptr;
+  const size_t tokenLength = static_cast<size_t>(written);
+  const char* cursor = eclHttpBody;
+  while ((cursor = strstr(cursor, token)) != nullptr) {
+    const char* value = cursor + tokenLength;
+    while (*value == ' ' || *value == '\t' || *value == '\r' || *value == '\n') ++value;
+    if (*value++ == ':') {
+      while (*value == ' ' || *value == '\t' || *value == '\r' || *value == '\n') ++value;
+      return value;
+    }
+    ++cursor;
+  }
+  return nullptr;
+}
+
+static float jsonNumber(const char* key) {
+  const char* value = jsonValueForKey(key);
+  if (!value) return NAN;
+  char* end = nullptr;
+  const float result = strtof(value, &end);
+  return end == value || !isfinite(result) ? NAN : result;
+}
+
+static int jsonBool(const char* key) {
+  const char* value = jsonValueForKey(key);
+  if (!value) return -1;
+  if (strncmp(value, "true", 4) == 0) return 1;
+  if (strncmp(value, "false", 5) == 0) return 0;
+  return -1;
+}
+
+static const char* jsonStringValue(const char* key) {
+  const char* value = jsonValueForKey(key);
+  return value && *value == '"' ? value + 1 : nullptr;
+}
+
+static int jsonStringLength(const char* key) {
+  const char* value = jsonStringValue(key);
+  if (!value) return -1;
+  int length = 0;
+  while (*value && *value != '"') {
+    if (*value++ == '\\' && *value) {
+      if (*value == 'u') { value += min(5, static_cast<int>(strlen(value))); }
+      else ++value;
+    }
+    ++length;
+  }
+  return *value == '"' ? length : -1;
+}
+
+static int jsonStringByte(const char* key, int index) {
+  if (index < 0) return -1;
+  const char* value = jsonStringValue(key);
+  if (!value) return -1;
+  int current = 0;
+  while (*value && *value != '"') {
+    int decoded = static_cast<uint8_t>(*value++);
+    if (decoded == '\\') {
+      const char escaped = *value++;
+      if (!escaped) return -1;
+      switch (escaped) {
+        case 'n': decoded = '\n'; break; case 'r': decoded = '\r'; break;
+        case 't': decoded = '\t'; break; case 'b': decoded = '\b'; break;
+        case 'f': decoded = '\f'; break; case '"': decoded = '"'; break;
+        case '\\': decoded = '\\'; break; case '/': decoded = '/'; break;
+        case 'u': return -1; // Unicode escapes need more than one UTF-8 byte.
+        default: decoded = static_cast<uint8_t>(escaped); break;
+      }
+    }
+    if (current++ == index) return decoded;
+  }
+  return -1;
 }
 
 static void serviceHttpRequest() {
@@ -999,27 +1415,48 @@ static void serviceHttpRequest() {
 }
 
 static int readWeatherNumber(const char* key, int missing) {
+  const char* current = strstr(eclHttpBody, "\"current\"");
+  if (!current) return missing;
+  const char* object = strchr(current, '{');
+  if (!object) return missing;
   char token[40];
-  snprintf(token, sizeof(token), "\"%s\":", key);
-  const char* value = strstr(eclHttpBody, token);
-  if (!value) return missing;
+  snprintf(token, sizeof(token), "\"%s\"", key);
+  const char* value = strstr(object, token);
+  const char* end = strchr(object, '}');
+  if (!value || (end && value >= end)) return missing;
   value += strlen(token);
-  while (*value == ' ' || *value == '\t') ++value;
-  if (!*value || (*value != '-' && (*value < '0' || *value > '9'))) return missing;
-  return static_cast<int>(strtol(value, nullptr, 10));
+  while (*value == ' ' || *value == '\t' || *value == '\r' || *value == '\n') ++value;
+  if (*value++ != ':') return missing;
+  while (*value == ' ' || *value == '\t' || *value == '\r' || *value == '\n') ++value;
+  char* parsedEnd = nullptr;
+  const float number = strtof(value, &parsedEnd);
+  if (parsedEnd == value || !isfinite(number)) return missing;
+  return static_cast<int>(lroundf(number));
 }
 static int readWeatherTemperature() {
-  const char* value = strstr(eclHttpBody, "\"temperature_2m\":");
-  if (!value) return -99999;
-  value = strchr(value, ':') + 1;
-  while (*value == ' ' || *value == '\t') ++value;
-  if (!*value || (*value != '-' && (*value < '0' || *value > '9'))) return -99999;
-  return static_cast<int>(lroundf(strtof(value, nullptr) * 100.0f));
+  const char* current = strstr(eclHttpBody, "\"current\"");
+  if (!current) return -99999;
+  const char* object = strchr(current, '{');
+  if (!object) return -99999;
+  const char* value = strstr(object, "\"temperature_2m\"");
+  const char* end = strchr(object, '}');
+  if (!value || (end && value >= end)) return -99999;
+  value += strlen("\"temperature_2m\"");
+  while (*value == ' ' || *value == '\t' || *value == '\r' || *value == '\n') ++value;
+  if (*value++ != ':') return -99999;
+  while (*value == ' ' || *value == '\t' || *value == '\r' || *value == '\n') ++value;
+  char* parsedEnd = nullptr;
+  const float number = strtof(value, &parsedEnd);
+  if (parsedEnd == value || !isfinite(number)) return -99999;
+  return static_cast<int>(lroundf(number * 100.0f));
 }
 
 static void* openPngFile(const char* path, int32_t* fileSize) {
-  const bool fromFlash = strncmp(path, "/flash/", 7) == 0;
-  const bool opened = fromFlash ? (qspiReady && pngFile.open(&qspiVolume, path + 7, O_RDONLY)) : pngFile.open(sd.vol(), path, O_RDONLY);
+  const bool explicitFlash = strncmp(path, "/flash/", 7) == 0;
+  const bool fromFlash = explicitFlash || qspiPrimaryApps;
+  const char* volumePath = explicitFlash ? path + 7 : path + 1;
+  const bool opened = fromFlash ? (qspiReady && pngFile.open(&qspiVolume, volumePath, O_RDONLY))
+                                : (sdReady && pngFile.open(sd.vol(), path, O_RDONLY));
   if (!opened) return nullptr;
   *fileSize = static_cast<int32_t>(pngFile.fileSize());
   return &pngFile;
@@ -1052,6 +1489,9 @@ static bool displayPng(const char* path, int x, int y) {
   return decoded;
 }
 static bool displayBmp(const char* path, int x, int y) {
+  const bool explicitFlash = strncmp(path, "/flash/", 7) == 0;
+  if (explicitFlash || qspiPrimaryApps)
+    return qspiImageReader.drawBMP(explicitFlash ? path + 7 : path, display, x, y) == IMAGE_SUCCESS;
   return imageReader.drawBMP(path, display, x, y) == IMAGE_SUCCESS;
 }
 
@@ -1066,44 +1506,189 @@ static void endEclSpi() {
   }
 }
 
+static bool eclBleEnsureStack() {
+  if (eclBleStackReady) return true;
+  if (!BLE.begin()) {
+    Serial.println("ECL BLE: initialization failed; verify NINA BLE firmware and board transport");
+    return false;
+  }
+  BLE.setLocalName("ECL-PyPortal");
+  BLE.setDeviceName("ECL-PyPortal");
+  eclBleStackReady = true;
+  Serial.println("ECL BLE: NINA BLE initialized");
+  return true;
+}
+
+static bool eclBleStartUartPeripheral() {
+  if (!eclBleEnsureStack()) return false;
+  if (eclBleScanning) { BLE.stopScan(); eclBleScanning = false; }
+  if (!eclBleServiceReady) {
+    eclBleUartService.addCharacteristic(eclBleUartTx);
+    eclBleUartService.addCharacteristic(eclBleUartRx);
+    BLE.setAdvertisedService(eclBleUartService);
+    BLE.addService(eclBleUartService);
+    eclBleServiceReady = true;
+  }
+  BLE.setLocalName("ECL-PyPortal");
+  return BLE.advertise() == 1;
+}
+
+static void eclBlePoll() {
+  if (!eclBleStackReady) return;
+  BLE.poll();
+  if (eclBleUartRx.written()) {
+    uint8_t incoming[20];
+    const int length = eclBleUartRx.readValue(incoming, sizeof(incoming));
+    for (int i = 0; i < length; ++i) {
+      const uint8_t next = static_cast<uint8_t>(eclBleRxHead + 1);
+      if (next == eclBleRxTail) break;
+      eclBleRxRing[eclBleRxHead] = incoming[i];
+      eclBleRxHead = next;
+    }
+  }
+  if (eclBleScanning) {
+    for (int found = 0; found < 4; ++found) {
+      BLEDevice device = BLE.available();
+      if (!device) break;
+      const String address = device.address();
+      int slot = -1;
+      for (int i = 0; i < eclBleScanCount; ++i) {
+        if (address.equals(eclBleScanEntries[i].address)) { slot = i; break; }
+      }
+      if (slot < 0 && eclBleScanCount < 8) slot = eclBleScanCount++;
+      if (slot < 0) continue;
+      const String name = device.hasLocalName() ? device.localName() : String("(unnamed)");
+      strlcpy(eclBleScanEntries[slot].address, address.c_str(), sizeof(eclBleScanEntries[slot].address));
+      strlcpy(eclBleScanEntries[slot].name, name.c_str(), sizeof(eclBleScanEntries[slot].name));
+      eclBleScanEntries[slot].rssi = device.rssi();
+      eclBleScanEntries[slot].used = true;
+    }
+  }
+}
+
+static int eclBleReadByte() {
+  if (eclBleRxTail == eclBleRxHead) return -1;
+  const int value = eclBleRxRing[eclBleRxTail];
+  eclBleRxTail = static_cast<uint8_t>(eclBleRxTail + 1);
+  return value;
+}
+
+static bool eclBleWriteByte(int value) {
+  if (!eclBleStackReady || !BLE.connected() || !eclBleUartTx.subscribed() || value < 0 || value > 255) return false;
+  return eclBleUartTx.writeValue(static_cast<uint8_t>(value)) == 1;
+}
+
+static bool eclBleStartScan() {
+  if (!eclBleEnsureStack()) return false;
+  BLE.stopAdvertise();
+  eclBleScanCount = 0;
+  memset(eclBleScanEntries, 0, sizeof(eclBleScanEntries));
+  eclBleScanning = BLE.scan() == 1;
+  return eclBleScanning;
+}
+
+static void eclBleStopScan() {
+  if (eclBleScanning) BLE.stopScan();
+  eclBleScanning = false;
+}
+
+static void eclBleDrawScanEntry(int index, int x, int y) {
+  if (index < 0 || index >= eclBleScanCount || !eclBleScanEntries[index].used) return;
+  display.fillRect(x, y, max(0, display.width() - x), 18, ILI9341_BLACK);
+  display.setCursor(x, y);
+  display.setTextColor(ILI9341_WHITE);
+  display.print(eclBleScanEntries[index].name);
+  display.print(" ");
+  display.print(eclBleScanEntries[index].rssi);
+  display.print("dBm");
+}
+
 void setup() {
   Serial.begin(115200);
+  // If the marker exists, hand the QSPI FAT volume exclusively to the USB
+  // host. The runtime never mounts it locally while the PC can write it.
+  if (qspiFlash.begin()) {
+    qspiReady = qspiVolume.begin(&qspiFlash);
+    const bool usbModeRequested = qspiReady && qspiVolume.exists(QSPI_USB_MODE_FILE);
+    Serial.println(usbModeRequested ? "ECL USB MSC: mode marker found" : "ECL USB MSC: mode marker absent");
+    if (usbModeRequested) {
+      qspiVolume.end();
+      qspiUsbMsc.setID("ECL", "PyPortal Flash", "1.0");
+      qspiUsbMsc.setReadWriteCallback(qspiMscRead, qspiMscWrite, qspiMscFlush);
+      qspiUsbMsc.setCapacity(qspiFlash.size() / 512, 512);
+      qspiUsbMsc.setUnitReady(true);
+      qspiUsbMsc.begin();
+      TinyUSBDevice.detach();
+      delay(20);
+      TinyUSBDevice.attach();
+      qspiReady = false;
+      qspiUsbMassStorageMode = true;
+      Serial.println("ECL USB MSC: QSPI exposed as a drive; eject, delete USBMODE.TXT, then reset to return");
+      return;
+    }
+  }
+  qspiPrimaryApps = qspiReady && qspiVolume.exists("/start.ecb");
   while (!Serial && millis() < 3000) {}
   Serial.println("ECL PyPortal runtime v0.1");
   pinMode(TFT_BACKLIGHT, OUTPUT);
-  digitalWrite(TFT_BACKLIGHT, HIGH);
+  analogWrite(TFT_BACKLIGHT, 255);
+  Serial.println("ECL boot: backlight ready");
   randomSeed(micros());
   analogReadResolution(10);
   Wire.begin();
+  Serial.println("ECL boot: I2C ready");
   SPI.begin();
+  Serial.println("ECL boot: SPI ready");
   analogWriteResolution(8);
-  temperatureReady = temperatureSensor.begin();
+  // Probe the optional I2C sensor only when an app asks for a reading. A
+  // missing device or held I2C bus must not prevent the display/launcher boot.
+  temperatureReady = false;
   pinMode(SPEAKER_ENABLE_PIN, OUTPUT);
   digitalWrite(SPEAKER_ENABLE_PIN, LOW);
+  Serial.println("ECL boot: speaker ready");
   display.begin();
+  Serial.println("ECL boot: display ready");
   display.fillScreen(ILI9341_BLACK);
   display.setTextColor(ILI9341_WHITE);
   display.setTextSize(1);
   display.setTextWrap(false);
   display.setCursor(8, 8);
   display.println("ECL PyPortal runtime");
-  if (!sd.begin(SdSpiConfig(SD_CS_PIN, SHARED_SPI, SD_SCK_MHZ(25)))) {
-    Serial.println("ECL: SD init failed");
+  Serial.println("ECL boot: display initialized");
+  if (qspiPrimaryApps) {
+    // When the internal QSPI contains the primary launcher, avoid probing the
+    // removable card during boot. Apart from being unnecessary, a failing or
+    // damaged SD card can stall the shared SPI bus and prevent the launcher
+    // from starting even though the internal app store is healthy.
+    Serial.println("ECL boot: QSPI app store selected; skipping SD init");
+    sdReady = false;
+  } else {
+    Serial.println("ECL boot: initializing SD card");
     display.setCursor(8, 40);
-    display.println("SD init failed");
+    display.println("Checking SD card...");
+    sdReady = sd.begin(SdSpiConfig(SD_CS_PIN, SHARED_SPI, SD_SCK_MHZ(25)));
+    Serial.print("ECL boot: SD init "); Serial.println(sdReady ? "ok" : "failed");
+  }
+  if (!sdReady && !qspiPrimaryApps) {
+    Serial.println("ECL: SD init failed and no /flash/start.ecb is available");
+    display.setCursor(8, 40);
+    display.println("No app storage");
     return;
   }
-  // Mount existing FAT data only. Never format automatically; this preserves
-  // any user data already on the 8 MB QSPI device.
-  if (qspiFlash.begin()) {
-    qspiReady = qspiVolume.begin(&qspiFlash);
-    Serial.println(qspiReady ? "QSPI data volume mounted at /flash" : "QSPI found; no mountable FAT volume at /flash");
-  } else {
-    Serial.println("QSPI flash unavailable");
-  }
+  if (!sdReady) Serial.println("ECL: SD unavailable; using QSPI app store");
+  if (qspiPrimaryApps) Serial.println("ECL: using /flash as primary app store");
+  // QSPI was mounted before USB enumeration so startup can choose runtime or
+  // exclusive USB mass-storage mode without formatting the existing volume.
+  Serial.println(qspiReady ? "QSPI data volume mounted at /flash" : "QSPI unavailable or no mountable FAT volume at /flash");
+  Serial.println("ECL boot: loading launcher state");
   loadLauncherState();
+  Serial.println("ECL boot: launcher state loaded");
+  Serial.println("ECL boot: building SD/QSPI app index");
   buildAppIndex();
+  Serial.println("ECL boot: app index built");
+  Serial.println("ECL boot: loading touch calibration");
   loadTouchCalibration(true);
+  Serial.println("ECL boot: preparing runtime");
   ecl::Host host;
   host.gpioMode = [](int pin, int mode) { pinMode(pin, mode ? OUTPUT : INPUT); };
   host.gpioWrite = [](int pin, int value) { digitalWrite(pin, value ? HIGH : LOW); };
@@ -1112,13 +1697,15 @@ void setup() {
     const uint32_t started = millis();
     while (millis() - started < ms && !appSwitchRequested) { serviceRuntime(); serviceHttpRequest(); delay(5); }
   };
-  host.service = []() { serviceRuntime(); serviceHttpRequest(); };
+  host.service = []() { serviceRuntime(); serviceHttpRequest(); eclBlePoll(); };
   host.exitRequested = []() { return appSwitchRequested; };
   host.print = [](int32_t value) { Serial.println(value); };
+  host.printFloat = [](float value) { Serial.println(value, 4); };
   host.screenClear = [](int32_t color) {
     display.fillScreen(static_cast<uint16_t>(color));
     for (auto& button : eclUiButtons) button.valid = false;
-    for (auto& slider : eclUiSliders) slider.valid = false;
+    for (auto& slider : eclUiSliders) { slider.valid = false; slider.dirty = false; }
+    eclActiveSlider = -1;
     eclHomeButtonDrawn = false; drawAppHomeButton();
   };
   host.screenText = [](int x, int y, const char* text) {
@@ -1131,20 +1718,29 @@ void setup() {
     display.print(value);
     refreshTouchOverlay();
   };
+  host.screenFloat = [](int x, int y, float value, int decimals) {
+    display.setCursor(x, y);
+    display.print(value, constrain(decimals, 0, 6));
+    refreshTouchOverlay();
+  };
   host.screenRect = [](int x, int y, int w, int h, int32_t color) {
+    invalidateUiSliders(x, y, w, h);
     drawClippedRect(x, y, w, h, static_cast<uint16_t>(color));
     refreshTouchOverlay();
   };
   host.screenCircle = [](int x, int y, int radius, int32_t color) {
+    invalidateUiSliders(x - radius, y - radius, radius * 2 + 1, radius * 2 + 1);
     drawClippedCircle(x, y, radius, static_cast<uint16_t>(color));
     refreshTouchOverlay();
   };
   host.screenLine = [](int x1, int y1, int x2, int y2, int32_t color) {
+    invalidateUiSliders(min(x1, x2), min(y1, y2), abs(x2 - x1) + 1, abs(y2 - y1) + 1);
     drawClippedLine(x1, y1, x2, y2, static_cast<uint16_t>(color));
     refreshTouchOverlay();
   };
   host.screenTextColor = [](int32_t color) { display.setTextColor(static_cast<uint16_t>(color)); };
   host.screenTextSize = [](int32_t size) { display.setTextSize(constrain(size, 1, 4)); };
+  host.screenBrightness = [](int32_t level) { analogWrite(TFT_BACKLIGHT, constrain(level, 0, 1000) * 255 / 1000); };
   host.screenRotation = [](int rotation) {
     eclDisplayRotation = constrain(rotation, 0, 3);
     display.setRotation(eclDisplayRotation);
@@ -1158,7 +1754,7 @@ void setup() {
   host.uiSlider = [](int x, int y, int w, int value) { return drawOrReadUiSlider(x,y,w,value); };
   host.screenWidth = []() { return display.width(); };
   host.screenHeight = []() { return display.height(); };
-  host.keyboardShow = []() { drawKeyboard(); };
+  host.keyboardShow = []() { toggleKeyboard(); };
   host.keyboardRead = []() { return readKeyboardKey(); };
   host.usbSerialAvailable = []() { return Serial.available(); };
   host.usbSerialRead = []() { return Serial.available() ? Serial.read() : -1; };
@@ -1168,6 +1764,9 @@ void setup() {
     return true;
   };
   host.touchPressed = []() { refreshTouchOverlay(); return touchStablePressed; };
+  host.touchJustPressed = []() { refreshTouchOverlay(); const bool event = touchJustPressedEvent; touchJustPressedEvent = false; return event; };
+  host.touchDragging = []() { refreshTouchOverlay(); return touchStablePressed && touchIsDragging; };
+  host.touchReleased = []() { refreshTouchOverlay(); const bool event = touchReleasedEvent; touchReleasedEvent = false; return event; };
   host.touchX = []() { return lastTouchX; };
   host.touchY = []() { return lastTouchY; };
   host.touchRawX = []() { return lastRawTouchX; };
@@ -1266,12 +1865,33 @@ void setup() {
   };
   host.speakerStop = []() { noTone(SPEAKER_PIN); digitalWrite(SPEAKER_ENABLE_PIN, LOW); };
   host.temperatureCentiC = []() -> int32_t {
+    if (!temperatureProbeDone) {
+      temperatureProbeDone = true;
+      temperatureReady = temperatureSensor.begin();
+    }
     if (!temperatureReady) return -99999;
     return static_cast<int32_t>(lroundf(temperatureSensor.readTempC() * 100.0f));
   };
   host.wifiConnect = []() { return connectWifiFromFile(); };
   host.wifiConnected = []() { return WiFi.status() == WL_CONNECTED; };
   host.wifiHttpGet = [](const char* host, const char* path) { return httpGetStats(host, path); };
+  host.wifiHttpsGet = [](const char* host, const char* path) { return httpGetStats(host, path, true); };
+  host.wifiHttpPost = [](const char* host, const char* path, const char* body) {
+    return startHttpRequest("POST", host, path, body, false);
+  };
+  host.wifiHttpsPost = [](const char* host, const char* path, const char* body) {
+    return startHttpRequest("POST", host, path, body, true);
+  };
+  host.wifiImageGet = [](const char* host, const char* path) { return fetchWebJpeg(host, path); };
+  host.wifiHttpBodySize = []() { return static_cast<int>(eclHttpBodySize); };
+  host.wifiHttpBodyByte = [](int index) {
+    return index >= 0 && static_cast<size_t>(index) < eclHttpBodySize
+        ? static_cast<uint8_t>(eclHttpBody[index]) : -1;
+  };
+  host.jsonNumber = [](const char* key) { return jsonNumber(key); };
+  host.jsonBool = [](const char* key) { return jsonBool(key); };
+  host.jsonStringLength = [](const char* key) { return jsonStringLength(key); };
+  host.jsonStringByte = [](const char* key, int index) { return jsonStringByte(key, index); };
   host.wifiHttpStatus = []() { return lastHttpStatus; };
   host.wifiHttpBytes = []() { return lastHttpBytes; };
   host.wifiScan = []() {
@@ -1291,12 +1911,25 @@ void setup() {
   };
   host.wifiWeatherGet = []() {
     return httpGetStats("api.open-meteo.com",
-      "/v1/forecast?latitude=51.5072&longitude=-0.1276&current=temperature_2m,relative_humidity_2m,weather_code", true);
+      "/v1/forecast?latitude=22.5726&longitude=88.3639&current=temperature_2m,relative_humidity_2m,weather_code&timezone=Asia%2FKolkata", false);
   };
   host.wifiWeatherTemperature = []() { return readWeatherTemperature(); };
   host.wifiWeatherHumidity = []() { return readWeatherNumber("relative_humidity_2m", -1); };
   host.wifiWeatherCode = []() { return readWeatherNumber("weather_code", -1); };
   host.wifiHttpDone = []() { return !eclHttpActive; };
+  host.ntpSync = []() { return syncNtpClock(); };
+  host.ntpEpoch = []() { return kolkataEpoch(); };
+  host.wifiImageError = []() { return eclLastImageError; };
+  host.bleBegin = []() { return eclBleStartUartPeripheral(); };
+  host.blePoll = []() { eclBlePoll(); };
+  host.bleConnected = []() { return eclBleStackReady && BLE.connected(); };
+  host.bleAvailable = []() { eclBlePoll(); return static_cast<int>(static_cast<uint8_t>(eclBleRxHead - eclBleRxTail)); };
+  host.bleRead = []() { eclBlePoll(); return eclBleReadByte(); };
+  host.bleWrite = [](int value) { return eclBleWriteByte(value); };
+  host.bleScanStart = []() { return eclBleStartScan(); };
+  host.bleScanStop = []() { eclBleStopScan(); };
+  host.bleScanCount = []() { eclBlePoll(); return eclBleScanCount; };
+  host.bleScanDraw = [](int index, int x, int y) { eclBlePoll(); eclBleDrawScanEntry(index, x, y); };
   host.imageBmp = [](const char* path, int x, int y) {
     const bool ok = displayBmp(path, x, y); refreshTouchOverlay(); return ok;
   };
@@ -1319,7 +1952,7 @@ void setup() {
   host.appSwitch = [](int index) {
     if (index < 0) {
       if (eclDisplayRotation != 0) { eclDisplayRotation = 0; display.setRotation(0); }
-      strncpy(nextAppPath, START_PATH, sizeof(nextAppPath) - 1);
+      strncpy(nextAppPath, qspiPrimaryApps ? FLASH_START_PATH : START_PATH, sizeof(nextAppPath) - 1);
     } else if (!getAppPath(index, nextAppPath, sizeof(nextAppPath))) {
       return false;
     }
@@ -1355,7 +1988,23 @@ void setup() {
     display.print(appIndex[appId].name);
   };
   host.appRunInFolder = [](int folder, int index) {
-    if (!appPathInFolder(folder, index, nextAppPath, sizeof(nextAppPath))) return false;
+    if (!appPathInFolder(folder, index, nextAppPath, sizeof(nextAppPath))) {
+      Serial.print("ECL app switch: no path for folder="); Serial.print(folder);
+      Serial.print(" item="); Serial.println(index);
+      return false;
+    }
+    if (!isValidAppPath(nextAppPath, sizeof(nextAppPath))) {
+      Serial.print("ECL app switch rejected: folder="); Serial.print(folder);
+      Serial.print(" item="); Serial.print(index); Serial.print(" path=");
+      Serial.println(nextAppPath);
+      Serial.print("ECL app path bytes:");
+      for (size_t i = 0; i < 24 && nextAppPath[i]; ++i) {
+        Serial.print(" "); Serial.print(static_cast<uint8_t>(nextAppPath[i]), HEX);
+      }
+      Serial.println();
+      return false;
+    }
+    Serial.print("ECL app switch: "); Serial.println(nextAppPath);
     appSwitchRequested = true;
     return true;
   };
@@ -1365,10 +2014,11 @@ void setup() {
   static ecl::VM vm(host);
   std::string error;
   char currentAppPath[APP_PATH_CAPACITY];
-  strncpy(currentAppPath, START_PATH, sizeof(currentAppPath) - 1);
+  strncpy(currentAppPath, qspiPrimaryApps ? FLASH_START_PATH : START_PATH, sizeof(currentAppPath) - 1);
   currentAppPath[sizeof(currentAppPath) - 1] = '\0';
   bool firstLoad = true;
   while (true) {
+    Serial.print("ECL boot: loading "); Serial.println(currentAppPath);
     bool loaded = loadApp(currentAppPath);
     // Keep compatibility with the original single-file app when start.ecb is absent.
     if (!loaded && firstLoad && strcmp(currentAppPath, START_PATH) == 0) {
@@ -1397,18 +2047,27 @@ void setup() {
       Serial.print("ECL load error: "); Serial.println(error.c_str());
       display.setCursor(8, 40);
       display.println("App load error");
+      display.setCursor(8, 58);
+      display.println(error.c_str());
       break;
     }
     Serial.print("ECL app started: "); Serial.println(currentAppPath);
     firstLoad = false;
     appSwitchRequested = false;
-    eclCurrentIsLauncher = strcmp(currentAppPath, START_PATH) == 0 || strcmp(currentAppPath, "/apps/start.ecb") == 0;
+    eclCurrentIsLauncher = strcmp(currentAppPath, START_PATH) == 0 ||
+        strcmp(currentAppPath, FLASH_START_PATH) == 0 || strcmp(currentAppPath, "/apps/start.ecb") == 0;
+    eclKeyboardVisible = false;
+    eclUiButtonWasDown = false;
     eclHomeButtonDrawn = false;
     if (eclCurrentIsLauncher && eclDisplayRotation != 0) {
       eclDisplayRotation = 0;
       display.setRotation(0);
     }
     touchCalibrationMode = strstr(currentAppPath, "touch-calibrate") != nullptr;
+    touchJustPressedEvent = false;
+    touchReleasedEvent = false;
+    touchIsDragging = false;
+    eclActiveSlider = -1;
     display.setTextSize(1);
     display.setTextSize(1);
     display.setTextColor(ILI9341_WHITE);
@@ -1420,9 +2079,17 @@ void setup() {
     }
     endEclSpi();
     if (!appSwitchRequested) break;
-    strncpy(currentAppPath, nextAppPath, sizeof(currentAppPath) - 1);
-    currentAppPath[sizeof(currentAppPath) - 1] = '\0';
+    if (isValidAppPath(nextAppPath, sizeof(nextAppPath))) {
+      strncpy(currentAppPath, nextAppPath, sizeof(currentAppPath) - 1);
+      currentAppPath[sizeof(currentAppPath) - 1] = '\0';
+    } else {
+      Serial.println("ECL app switch path was corrupted; returning to launcher");
+      strncpy(currentAppPath, qspiPrimaryApps ? FLASH_START_PATH : START_PATH, sizeof(currentAppPath) - 1);
+      currentAppPath[sizeof(currentAppPath) - 1] = '\0';
+    }
   }
   Serial.println("ECL app stopped");
 }
-void loop() {}
+void loop() {
+  if (qspiUsbMassStorageMode) delay(10); // TinyUSB task runs through yield().
+}

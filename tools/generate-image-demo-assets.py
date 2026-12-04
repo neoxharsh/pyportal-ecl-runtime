@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Create small BMP and PNG test images for the PyPortal image demo."""
+"""Create BMP/PNG demo images and copy photographic gallery assets."""
 from pathlib import Path
+import shutil
 import struct
 import zlib
 
@@ -56,4 +57,10 @@ def write_png(path: Path) -> None:
 OUT.mkdir(parents=True, exist_ok=True)
 write_bmp(OUT / "sample.bmp")
 write_png(OUT / "sample.png")
+GALLERY_SOURCE = Path(__file__).resolve().parents[1] / "assets" / "gallery-photos"
+for number in range(1, 13):
+    source = GALLERY_SOURCE / f"gallery-{number:02d}.png"
+    if not source.is_file():
+        raise FileNotFoundError(f"Missing photographic gallery asset: {source}")
+    shutil.copyfile(source, OUT / source.name)
 print(f"Wrote image demo assets to {OUT}")

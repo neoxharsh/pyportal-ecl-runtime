@@ -27,7 +27,12 @@ enum class Op : uint8_t {
   UsbSerialAvailable, UsbSerialRead, UsbSerialWrite, ScreenRotation,
   KeyboardShow, KeyboardRead, ScreenChar, ScreenWidth, ScreenHeight,
   WifiWeatherGet, WifiWeatherTemperature, WifiWeatherHumidity, WifiWeatherCode, WifiHttpDone,
-  UiButton, UiSlider
+  UiButton, UiSlider, ScreenBrightness, NtpSync, NtpEpoch, WifiRandomImage,
+  PushF32, ScreenFloat, TouchJustPressed, TouchDragging, TouchReleased, WifiImageError,
+  BleBegin, BlePoll, BleConnected, BleAvailable, BleRead, BleWrite,
+  BleScanStart, BleScanStop, BleScanCount, BleScanDraw, WifiImageGet,
+  WifiHttpsGet, WifiHttpPost, WifiHttpsPost, WifiHttpBodySize,
+  WifiHttpBodyByte, JsonNumber, JsonBool, JsonStringLength, JsonStringByte
 };
 struct Host {
   std::function<void(int,int)> gpioMode;
@@ -37,14 +42,17 @@ struct Host {
   std::function<void()> service;
   std::function<bool()> exitRequested;
   std::function<void(int32_t)> print;
+  std::function<void(float)> printFloat;
   std::function<void(int32_t)> screenClear;
   std::function<void(int,int,const char*)> screenText;
   std::function<void(int,int,int32_t)> screenNumber;
+  std::function<void(int,int,float,int)> screenFloat;
   std::function<void(int,int,int,int,int32_t)> screenRect;
   std::function<void(int,int,int,int32_t)> screenCircle;
   std::function<void(int,int,int,int,int32_t)> screenLine;
   std::function<void(int32_t)> screenTextColor;
   std::function<void(int32_t)> screenTextSize;
+  std::function<void(int32_t)> screenBrightness;
   std::function<void(int)> screenRotation;
   std::function<void(int,int,int)> screenChar;
   std::function<bool(int,int,int,int,const char*)> uiButton;
@@ -60,6 +68,9 @@ struct Host {
   std::function<int32_t(const char*)> fileSize;
   std::function<int32_t(const char*,int32_t)> fileReadByte;
   std::function<bool()> touchPressed;
+  std::function<bool()> touchJustPressed;
+  std::function<bool()> touchDragging;
+  std::function<bool()> touchReleased;
   std::function<int()> touchX;
   std::function<int()> touchY;
   std::function<int()> touchRawX;
@@ -89,6 +100,16 @@ struct Host {
   std::function<bool()> wifiConnect;
   std::function<bool()> wifiConnected;
   std::function<bool(const char*,const char*)> wifiHttpGet;
+  std::function<bool(const char*,const char*)> wifiHttpsGet;
+  std::function<bool(const char*,const char*,const char*)> wifiHttpPost;
+  std::function<bool(const char*,const char*,const char*)> wifiHttpsPost;
+  std::function<int()> wifiHttpBodySize;
+  std::function<int(int)> wifiHttpBodyByte;
+  std::function<float(const char*)> jsonNumber;
+  std::function<int(const char*)> jsonBool;
+  std::function<int(const char*)> jsonStringLength;
+  std::function<int(const char*,int)> jsonStringByte;
+  std::function<bool(const char*,const char*)> wifiImageGet;
   std::function<int32_t()> wifiHttpStatus;
   std::function<int32_t()> wifiHttpBytes;
   std::function<int()> wifiScan;
@@ -99,6 +120,20 @@ struct Host {
   std::function<int()> wifiWeatherHumidity;
   std::function<int()> wifiWeatherCode;
   std::function<bool()> wifiHttpDone;
+  std::function<bool()> ntpSync;
+  std::function<int32_t()> ntpEpoch;
+  std::function<bool(int)> wifiRandomImage;
+  std::function<int()> wifiImageError;
+  std::function<bool()> bleBegin;
+  std::function<void()> blePoll;
+  std::function<bool()> bleConnected;
+  std::function<int()> bleAvailable;
+  std::function<int()> bleRead;
+  std::function<bool(int)> bleWrite;
+  std::function<bool()> bleScanStart;
+  std::function<void()> bleScanStop;
+  std::function<int()> bleScanCount;
+  std::function<void(int,int,int)> bleScanDraw;
   std::function<bool(const char*,int,int)> imageBmp;
   std::function<bool(const char*,int,int)> imagePng;
   std::function<int()> appCount;
@@ -134,16 +169,22 @@ public:
   bool run(std::string& error, size_t maxSteps=MaxStepsPerRun);
   void reset();
 private:
+  struct Value {
+    union { int32_t integer; float real; };
+    bool isFloat;
+  };
   Host host_;
   uint8_t* code_=nullptr;
   size_t codeSize_=0;
-  int32_t vars_[MaxVars]{};
-  int32_t stack_[MaxStack]{};
-  int32_t array_[MaxArrayItems]{};
+  Value vars_[MaxVars]{};
+  Value stack_[MaxStack]{};
+  Value array_[MaxArrayItems]{};
   size_t sp_=0, pc_=0;
   bool lastFileWriteOk_=true;
   bool pop(int32_t& value);
   bool push(int32_t value);
+  bool popValue(Value& value);
+  bool pushValue(const Value& value);
   bool readU8(uint8_t& value);
   bool readI32(int32_t& value);
 };

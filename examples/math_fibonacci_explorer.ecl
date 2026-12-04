@@ -1,46 +1,46 @@
 // Fibonacci sequence and integer-scaled golden-ratio approach.
-let a = 0
-let b = 1
-let next = 0
-let i = 0
-let index = 1
-let ratio = 0
-let tx = 0
-let ty = 0
-let dirty = 1
+let a = 0.0
+let b = 1.0
+let next = 0.0
+let i = 0.0
+let index = 1.0
+let ratio = 0.0
+let tx = 0.0
+let ty = 0.0
+let dirty = 1.0
 screen_clear(BLACK)
 screen_text_color(CYAN)
-screen_text(8, 8, "FIBONACCI EXPLORER")
+screen_text(8.0, 8.0, "FIBONACCI EXPLORER")
 screen_text_color(WHITE)
-screen_text(8, 34, "Sequence and golden ratio x1000")
-screen_rect(12, 278, 96, 30, 33808)
-screen_rect(132, 278, 96, 30, 33808)
-screen_text(26, 286, "PREVIOUS")
-screen_text(148, 286, "NEXT")
-while (1) {
+screen_text(8.0, 34.0, "Sequence and golden ratio x1000")
+screen_rect(12.0, 278.0, 96.0, 30.0, 33808.0)
+screen_rect(132.0, 278.0, 96.0, 30.0, 33808.0)
+screen_text(26.0, 286.0, "PREVIOUS")
+screen_text(148.0, 286.0, "NEXT")
+while (1.0) {
     if (dirty) {
-        a = 0; b = 1; i = 1
-        while (i < index) { next = a + b; a = b; b = next; i = i + 1 }
-        screen_rect(8, 60, 224, 190, BLACK)
-        screen_text(8, 60, "Term index:"); screen_number(104, 60, index)
-        screen_text(8, 90, "Fibonacci value:"); screen_number(136, 90, b)
-        if (a > 0) { ratio = b * 1000 / a }
-        else { ratio = 0 }
-        screen_text(8, 120, "Fn / Fn-1 x1000:"); screen_number(168, 120, ratio)
-        screen_text(8, 158, "Phi approaches 1618")
+        a = 0.0; b = 1.0; i = 1.0
+        while (i < index) { next = a + b; a = b; b = next; i = i + 1.0 }
+        screen_rect(8.0, 60.0, 224.0, 190.0, BLACK)
+        screen_text(8.0, 60.0, "Term index:"); screen_number(104.0, 60.0, index)
+        screen_text(8.0, 90.0, "Fibonacci value:"); screen_number(136.0, 90.0, b)
+        if (a > 0.0) { ratio = b * 1000.0 / a }
+        else { ratio = 0.0 }
+        screen_text(8.0, 120.0, "Fn / Fn-1 x1000:"); screen_number(168.0, 120.0, ratio)
+        screen_text(8.0, 158.0, "Phi approaches 1618")
         screen_text_color(YELLOW)
-        screen_circle(72, 214, 18 + index % 8, YELLOW)
+        screen_circle(72.0, 214.0, 18.0 + index % 8.0, YELLOW)
         screen_text_color(WHITE)
-        dirty = 0
+        dirty = 0.0
     }
-    if (touch_pressed()) {
+    if (touch_just_pressed()) {
         tx = touch_x(); ty = touch_y()
-        while (touch_pressed()) { wait(20) }
-        if (ty >= 270) {
-            if (tx < 120) { if (index > 1) { index = index - 1 } }
-            else { if (index < 22) { index = index + 1 } }
-            dirty = 1
+
+        if (ty >= 270.0) {
+            if (tx < 120.0) { if (index > 1.0) { index = index - 1.0 } }
+            else { if (index < 22.0) { index = index + 1.0 } }
+            dirty = 1.0
         }
     }
-    wait(30)
+    wait(30.0)
 }

@@ -1,34 +1,69 @@
-// USB CDC byte receiver/transmitter using the same COM port as the monitor.
-let value = 0
-let tx = 0
-let ty = 0
+// USB CDC chat with a scrollable receive history and an on-demand keyboard.
+let key = -1.0
+let i = 0.0
+let tx = 0.0
+let ty = 0.0
+let value = -1.0
+let rxCount = 0.0
+let rxPos = 0.0
+let sendCount = 0.0
+let keyCount = 0.0
+let keyboardOpen = 0.0
 screen_clear(BLACK)
 screen_text_color(CYAN)
-screen_text(8, 8, "USB SERIAL CHAT")
+screen_text(8.0, 8.0, "USB SERIAL CHAT")
 screen_text_color(WHITE)
-screen_text(8, 36, "Type in serial monitor to receive")
-screen_text(8, 60, "Touch buttons to send A / newline")
-screen_rect(8, 112, 96, 36, 33808)
-screen_rect(120, 112, 108, 36, 33808)
-screen_text(30, 126, "SEND A")
-screen_text(138, 126, "SEND ENTER")
-screen_text(8, 176, "Received byte:")
-screen_text(8, 204, "Character:")
-while (1) {
-    if (usb_serial_available() > 0) {
-        value = usb_serial_read()
-        screen_rect(112, 174, 120, 44, BLACK)
-        screen_number(120, 176, value)
-        if (value >= 32) { if (value <= 126) { screen_char(120, 204, value) } }
+screen_text(8.0, 38.0, "USB serial monitor: 115200 baud")
+screen_text(8.0, 70.0, "Received text (recent 28 chars):")
+screen_text(8.0, 120.0, "Compose then press ENTER to send")
+screen_rect(8.0, 174.0, 224.0, 34.0, 33808.0)
+while (1.0) {
+    if (ui_button(8.0, 140.0, 104.0, 26.0, "KEYBOARD")) {
+        keyboard_show()
+        keyboardOpen = !keyboardOpen
     }
-    if (touch_pressed()) {
-        tx = touch_x()
-        ty = touch_y()
-        while (touch_pressed()) { wait(15) }
-        if (ty >= 104) { if (ty < 160) {
-            if (tx < 112) { usb_serial_write(65); usb_serial_write(13); usb_serial_write(10) }
-            else { usb_serial_write(13); usb_serial_write(10) }
-        } }
+    if (ui_button(128.0, 140.0, 104.0, 26.0, "SEND LINE")) {
+        i = 0.0
+        while (i < keyCount) { usb_serial_write(array_read(500.0 + i)); i = i + 1.0 }
+        usb_serial_write(13.0); usb_serial_write(10.0)
+        keyCount = 0.0
+        screen_rect(8.0, 174.0, 224.0, 34.0, 33808.0)
     }
-    wait(10)
+    if (usb_serial_available() > 0.0) {
+        while (usb_serial_available() > 0.0) {
+            value = usb_serial_read()
+            if (value >= 32.0) { if (value <= 126.0) {
+                array_write(rxPos, value)
+                rxPos = (rxPos + 1.0) % 28.0
+                if (rxCount < 28.0) { rxCount = rxCount + 1.0 }
+            } }
+        }
+        screen_rect(8.0, 88.0, 224.0, 20.0, BLACK)
+        i = 0.0
+        while (i < rxCount) {
+            tx = (rxPos - rxCount + i + 28.0) % 28.0
+            screen_char(8.0 + i * 8.0, 90.0, array_read(tx))
+            i = i + 1.0
+        }
+    }
+    if (keyboardOpen) {
+        key = keyboard_read()
+        if (key == 27.0) { keyboard_show(); keyboardOpen = 0.0 }
+        else {
+            if (key == 8.0) { if (keyCount > 0.0) { keyCount = keyCount - 1.0 } }
+            if (key == 13.0) {
+                i = 0.0
+                while (i < keyCount) { usb_serial_write(array_read(500.0 + i)); i = i + 1.0 }
+                usb_serial_write(13.0); usb_serial_write(10.0)
+                keyCount = 0.0
+            }
+            if (key >= 32.0) { if (key <= 126.0) { if (keyCount < 28.0) { array_write(500.0 + keyCount, key); keyCount = keyCount + 1.0 } } }
+            if (key >= 0.0) {
+                screen_rect(8.0, 174.0, 224.0, 34.0, 33808.0)
+                i = 0.0
+                while (i < keyCount) { screen_char(12.0 + i * 8.0, 186.0, array_read(500.0 + i)); i = i + 1.0 }
+            }
+        }
+    }
+    wait(15.0)
 }

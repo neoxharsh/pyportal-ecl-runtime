@@ -1,106 +1,115 @@
-// Fast 16 x 12 Conway grid. Tap cells while paused to edit the pattern.
-let i = 0
-let x = 0
-let y = 0
-let nx = 0
-let ny = 0
-let dx = 0
-let dy = 0
-let neighbors = 0
-let alive = 0
-let nextAlive = 0
-let index = 0
-let generation = 0
-let paused = 0
-let pressStart = 0
-let tx = 0
-let ty = 0
+// Conway's Game of Life with explicit play, step, randomize, and speed controls.
+let i = 0.0
+let x = 0.0
+let y = 0.0
+let nx = 0.0
+let ny = 0.0
+let dx = 0.0
+let dy = 0.0
+let neighbors = 0.0
+let alive = 0.0
+let nextAlive = 0.0
+let generation = 0.0
+let paused = 0.0
+let speed = 500.0
+let stepNow = 0.0
+let runGeneration = 0.0
+let tx = 0.0
+let ty = 0.0
 screen_clear(BLACK)
 screen_text_color(CYAN)
-screen_text(8, 4, "CONWAY'S GAME OF LIFE")
+screen_text(8.0, 4.0, "CONWAY'S GAME OF LIFE")
 screen_text_color(WHITE)
-screen_text(8, 24, "16 x 12 | Tap to pause")
-screen_text(8, 278, "Paused: tap cell to edit")
-screen_text(8, 296, "Hold bottom to return")
-i = 0
-while (i < 192) {
-    if (random(0, 100) < 28) { array_write(i, 1); screen_rect(24 + (i % 16) * 12, 48 + (i / 16) * 16, 10, 14, GREEN) }
-    else { array_write(i, 0) }
-    i = i + 1
+screen_text(8.0, 24.0, "Use controls; tap cells while paused")
+i = 0.0
+while (i < 192.0) {
+    if (random(0.0, 100.0) < 28.0) { array_write(i, 1.0); screen_rect(24.0 + (i % 16.0) * 12.0, 48.0 + (i / 16.0) * 16.0, 10.0, 14.0, GREEN) }
+    else { array_write(i, 0.0) }
+    i = i + 1.0
 }
-while (1) {
-    if (!paused) {
-        i = 0
-        while (i < 192) {
-            x = i % 16
-            y = i / 16
-            neighbors = 0
-            dy = -1
-            while (dy <= 1) {
-                dx = -1
-                while (dx <= 1) {
-                    if (dx != 0) {
+while (1.0) {
+    if (ui_button(6.0, 250.0, 68.0, 26.0, "PLAY/PAUSE")) { paused = !paused }
+    if (ui_button(80.0, 250.0, 62.0, 26.0, "STEP")) { stepNow = 1.0 }
+    if (ui_button(150.0, 250.0, 82.0, 26.0, "RANDOM")) {
+        i = 0.0
+        while (i < 192.0) {
+            if (random(0.0, 100.0) < 28.0) { array_write(i, 1.0); screen_rect(24.0 + (i % 16.0) * 12.0, 48.0 + (i / 16.0) * 16.0, 10.0, 14.0, GREEN) }
+            else { array_write(i, 0.0); screen_rect(24.0 + (i % 16.0) * 12.0, 48.0 + (i / 16.0) * 16.0, 10.0, 14.0, BLACK) }
+            i = i + 1.0
+        }
+        generation = 0.0
+        screen_rect(164.0, 24.0, 64.0, 16.0, BLACK)
+        screen_number(168.0, 24.0, generation)
+    }
+    screen_text(8.0, 282.0, "Speed")
+    speed = ui_slider(52.0, 288.0, 172.0, speed)
+    runGeneration = !paused
+    if (stepNow) { runGeneration = 1.0 }
+    if (runGeneration) {
+        i = 0.0
+        while (i < 192.0) {
+            x = i % 16.0
+            y = i / 16.0
+            neighbors = 0.0
+            dy = -1.0
+            while (dy <= 1.0) {
+                dx = -1.0
+                while (dx <= 1.0) {
+                    if (dx != 0.0) {
                         nx = x + dx
                         ny = y + dy
-                        if (nx < 0) { nx = 15 }
-                        if (nx > 15) { nx = 0 }
-                        if (ny < 0) { ny = 11 }
-                        if (ny > 11) { ny = 0 }
-                        neighbors = neighbors + array_read(ny * 16 + nx)
+                        if (nx < 0.0) { nx = 15.0 }
+                        if (nx > 15.0) { nx = 0.0 }
+                        if (ny < 0.0) { ny = 11.0 }
+                        if (ny > 11.0) { ny = 0.0 }
+                        neighbors = neighbors + array_read(ny * 16.0 + nx)
                     } else {
-                        if (dy != 0) {
-                            nx = x
+                        if (dy != 0.0) {
                             ny = y + dy
-                            if (ny < 0) { ny = 11 }
-                            if (ny > 11) { ny = 0 }
-                            neighbors = neighbors + array_read(ny * 16 + nx)
+                            if (ny < 0.0) { ny = 11.0 }
+                            if (ny > 11.0) { ny = 0.0 }
+                            neighbors = neighbors + array_read(ny * 16.0 + x)
                         }
                     }
-                    dx = dx + 1
+                    dx = dx + 1.0
                 }
-                dy = dy + 1
+                dy = dy + 1.0
             }
             alive = array_read(i)
-            nextAlive = 0
-            if (alive) {
-                if (neighbors == 2) { nextAlive = 1 }
-                if (neighbors == 3) { nextAlive = 1 }
-            } else { if (neighbors == 3) { nextAlive = 1 } }
-            array_write(300 + i, nextAlive)
+            nextAlive = 0.0
+            if (alive) { if (neighbors == 2.0) { nextAlive = 1.0 }; if (neighbors == 3.0) { nextAlive = 1.0 } }
+            else { if (neighbors == 3.0) { nextAlive = 1.0 } }
+            array_write(300.0 + i, nextAlive)
             if (alive != nextAlive) {
-                if (nextAlive) { screen_rect(24 + x * 12, 48 + y * 16, 10, 14, GREEN) }
-                else { screen_rect(24 + x * 12, 48 + y * 16, 10, 14, BLACK) }
+                if (nextAlive) { screen_rect(24.0 + x * 12.0, 48.0 + y * 16.0, 10.0, 14.0, GREEN) }
+                else { screen_rect(24.0 + x * 12.0, 48.0 + y * 16.0, 10.0, 14.0, BLACK) }
             }
-            i = i + 1
+            i = i + 1.0
         }
-        i = 0
-        while (i < 192) { array_write(i, array_read(300 + i)); i = i + 1 }
-        generation = generation + 1
-        screen_rect(160, 24, 72, 16, BLACK)
-        screen_number(164, 24, generation)
-        wait(60)
-    } else { wait(30) }
-    if (touch_pressed()) {
-        pressStart = time_ms()
+        i = 0.0
+        while (i < 192.0) { array_write(i, array_read(300.0 + i)); i = i + 1.0 }
+        generation = generation + 1.0
+        stepNow = 0.0
+        screen_rect(164.0, 24.0, 64.0, 16.0, BLACK)
+        screen_number(168.0, 24.0, generation)
+        if (!paused) { wait(20.0 + (1000.0 - speed) / 20.0) }
+    } else { wait(20.0) }
+    if (touch_just_pressed()) {
         tx = touch_x()
         ty = touch_y()
-        while (touch_pressed()) { wait(20) }
-        if (time_ms() - pressStart > 700) { app_menu() }
-        else {
-            if (ty >= 48) {
-                if (ty < 240) {
-                    paused = 1
-                    x = (tx - 24) / 12
-                    y = (ty - 48) / 16
-                    if (x >= 0) { if (x < 16) { if (y >= 0) { if (y < 12) {
-                        index = y * 16 + x
-                        alive = !array_read(index)
-                        array_write(index, alive)
-                        if (alive) { screen_rect(24 + x * 12, 48 + y * 16, 10, 14, GREEN) }
-                        else { screen_rect(24 + x * 12, 48 + y * 16, 10, 14, BLACK) }
-                    } } } }
-                }
-            } else { paused = !paused }
-        }
+
+        if (ty >= 48.0) { if (ty < 240.0) {
+            if (paused) {
+                x = (tx - 24.0) / 12.0
+                y = (ty - 48.0) / 16.0
+                if (x >= 0.0) { if (x < 16.0) { if (y >= 0.0) { if (y < 12.0) {
+                    i = y * 16.0 + x
+                    alive = !array_read(i)
+                    array_write(i, alive)
+                    if (alive) { screen_rect(24.0 + x * 12.0, 48.0 + y * 16.0, 10.0, 14.0, GREEN) }
+                    else { screen_rect(24.0 + x * 12.0, 48.0 + y * 16.0, 10.0, 14.0, BLACK) }
+                } } } }
+            }
+        } }
     }
 }

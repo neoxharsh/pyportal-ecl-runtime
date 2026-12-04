@@ -1,62 +1,61 @@
 // A moving point traces a 3:2 Lissajous curve using triangle-wave sine.
-let t = 0
-let phaseX = 0
-let phaseY = 0
-let x = 120
-let y = 160
-let oldX = 120
-let oldY = 160
-let sx = 0
-let sy = 0
+let t = 0.0
+let phaseX = 0.0
+let phaseY = 0.0
+let x = 120.0
+let y = 160.0
+let oldX = 120.0
+let oldY = 160.0
+let sx = 0.0
+let sy = 0.0
 screen_clear(BLACK)
 screen_text_color(CYAN)
-screen_text(6, 6, "MATH: LISSAJOUS CURVE 3:2")
+screen_text(6.0, 6.0, "MATH: LISSAJOUS CURVE 3:2")
 screen_text_color(WHITE)
-screen_line(20, 160, 220, 160, 33808)
-screen_line(120, 48, 120, 272, 33808)
-t = 0
-while (t < 120) {
-    phaseX = (t * 3) % 120
-    if (phaseX < 30) { sx = phaseX * 4 }
+screen_line(20.0, 160.0, 220.0, 160.0, 33808.0)
+screen_line(120.0, 48.0, 120.0, 272.0, 33808.0)
+t = 0.0
+while (t < 120.0) {
+    phaseX = (t * 3.0) % 120.0
+    if (phaseX < 30.0) { sx = phaseX * 4.0 }
     else {
-        if (phaseX < 90) { sx = 240 - phaseX * 4 }
-        else { sx = phaseX * 4 - 480 }
+        if (phaseX < 90.0) { sx = 240.0 - phaseX * 4.0 }
+        else { sx = phaseX * 4.0 - 480.0 }
     }
-    phaseY = (t * 2) % 120
-    if (phaseY < 30) { sy = phaseY * 4 }
+    phaseY = (t * 2.0) % 120.0
+    if (phaseY < 30.0) { sy = phaseY * 4.0 }
     else {
-        if (phaseY < 90) { sy = 240 - phaseY * 4 }
-        else { sy = phaseY * 4 - 480 }
+        if (phaseY < 90.0) { sy = 240.0 - phaseY * 4.0 }
+        else { sy = phaseY * 4.0 - 480.0 }
     }
-    x = 120 + sx * 9 / 10
-    y = 160 + sy * 9 / 10
-    if (t > 0) { screen_line(oldX, oldY, x, y, BLUE) }
+    x = 120.0 + sx * 9.0 / 10.0
+    y = 160.0 + sy * 9.0 / 10.0
+    if (t > 0.0) { screen_line(oldX, oldY, x, y, BLUE) }
     oldX = x
     oldY = y
-    t = t + 1
+    t = t + 1.0
 }
-t = 0
-while (1) {
-    phaseX = (t * 3) % 120
-    if (phaseX < 30) { sx = phaseX * 4 }
+t = 0.0
+while (1.0) {
+    phaseX = (t * 3.0) % 120.0
+    if (phaseX < 30.0) { sx = phaseX * 4.0 }
     else {
-        if (phaseX < 90) { sx = 240 - phaseX * 4 }
-        else { sx = phaseX * 4 - 480 }
+        if (phaseX < 90.0) { sx = 240.0 - phaseX * 4.0 }
+        else { sx = phaseX * 4.0 - 480.0 }
     }
-    phaseY = (t * 2) % 120
-    if (phaseY < 30) { sy = phaseY * 4 }
+    phaseY = (t * 2.0) % 120.0
+    if (phaseY < 30.0) { sy = phaseY * 4.0 }
     else {
-        if (phaseY < 90) { sy = 240 - phaseY * 4 }
-        else { sy = phaseY * 4 - 480 }
+        if (phaseY < 90.0) { sy = 240.0 - phaseY * 4.0 }
+        else { sy = phaseY * 4.0 - 480.0 }
     }
-    x = 120 + sx * 9 / 10
-    y = 160 + sy * 9 / 10
-    screen_circle(oldX, oldY, 4, BLACK)
-    screen_circle(x, y, 4, YELLOW)
+    x = 120.0 + sx * 9.0 / 10.0
+    y = 160.0 + sy * 9.0 / 10.0
+    screen_circle(oldX, oldY, 4.0, BLACK)
+    screen_circle(x, y, 4.0, YELLOW)
     oldX = x
     oldY = y
-    t = t + 1
-    if (t >= 120) { t = 0 }
-    if (touch_pressed()) { while (touch_pressed()) { wait(20) } app_menu() }
-    wait(18)
+    t = t + 1.0
+    if (t >= 120.0) { t = 0.0 }
+    wait(18.0)
 }
