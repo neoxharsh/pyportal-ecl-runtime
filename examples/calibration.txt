@@ -1,0 +1,9 @@
+# Raw TouchScreen ADC values measured at the four touch_calibrate.ecl crosshairs.
+# Touch the four targets in touch_calibrate.ecl and read "Touch raw" in Serial.
+# Replace the defaults with your board's raw edge measurements.
+touch_x_left=352
+touch_x_middle=538
+touch_x_right=725
+touch_y_top=712
+touch_y_middle=501
+touch_y_bottom=290

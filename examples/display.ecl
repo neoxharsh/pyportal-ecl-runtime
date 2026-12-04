@@ -1,0 +1,11 @@
+// Draw basic text and shapes on the PyPortal's built-in display.
+screen_clear(BLACK)
+screen_text_size(2)
+screen_text_color(CYAN)
+screen_text(12, 28, "Hello from ECL")
+screen_text_size(1)
+screen_text_color(WHITE)
+screen_text(12, 62, "Text, shapes, touch")
+screen_rect(18, 120, 64, 48, RED)
+screen_circle(150, 144, 25, GREEN)
+screen_line(20, 210, 218, 210, YELLOW)
